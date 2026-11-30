@@ -5,9 +5,8 @@
 
 namespace sensor_node {
 
-// Our custom manufacturer ID (plan/advert-set-plan.md, Set B). 0xFFFF is a placeholder
-// until a Bluetooth SIG ID is assigned.
-constexpr uint16_t TAG_CUSTOM_COMPANY_ID = 0xFFFF;
+// Default in-play manufacturer ID for the tag advert. Replace once a Bluetooth SIG ID is assigned.
+constexpr uint16_t TAG_CUSTOM_COMPANY_ID = 0x0505;
 
 // True when the advert's AD structures carry manufacturer data with our custom company ID.
 // Other company IDs, including Apple 0x004C, are ignored. A malformed length ends the walk.

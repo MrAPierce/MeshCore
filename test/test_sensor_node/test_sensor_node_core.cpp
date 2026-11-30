@@ -252,7 +252,7 @@ TEST(TagLogPage, WalksWholeLogAcrossPagesAndHonoursHourWindow) {
 }
 
 TEST(TagScanner, MatchesCustomCompanyId) {
-    const uint8_t adv[] = {0x03, 0xFF, 0xFF, 0xFF};
+    const uint8_t adv[] = {0x03, 0xFF, 0x05, 0x05};
     EXPECT_TRUE(isTagAdvert(adv, sizeof(adv)));
 }
 
@@ -262,7 +262,7 @@ TEST(TagScanner, RejectsAppleAdvert) {
 }
 
 TEST(TagScanner, FindsManufacturerDataAfterOtherAdStructures) {
-    const uint8_t adv[] = {0x02, 0x01, 0x06, 0x03, 0xFF, 0xFF, 0xFF};
+    const uint8_t adv[] = {0x02, 0x01, 0x06, 0x03, 0xFF, 0x05, 0x05};
     EXPECT_TRUE(isTagAdvert(adv, sizeof(adv)));
 }
 
