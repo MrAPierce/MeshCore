@@ -9,7 +9,7 @@ using namespace sensor_node;
 // 2024-06-01 10:00:00 UTC, comfortably above the clock floor.
 static const uint32_t T0 = 1717236000UL;
 
-// In-memory slot store. Slot s occupies bytes [s*17, s*17+17).
+// In-memory slot store. Slot s occupies bytes [s*TAG_RECORD_BYTES, (s+1)*TAG_RECORD_BYTES).
 struct MemIo {
     std::vector<uint8_t> data;
     bool failWrites = false;
@@ -106,11 +106,11 @@ TEST(TagRing, PagesOnlyRequestedTimeRange) {
 }
 
 TEST(TagRing, PagesThroughWrappedRingWithCursor) {
-    // 25 writes into 20 slots: the ring holds records 5..24, with head wrapped to slot 5.
-    MemIo io(20);
+    // 29 writes into 24 slots: the ring holds records 5..28, with head wrapped to slot 5.
+    MemIo io(24);
     TagRing<MemIo> ring(io);
-    ring.setIndex(TagRingIndex{20, 0, 0, 0});
-    writeSeries(ring, 25);
+    ring.setIndex(TagRingIndex{24, 0, 0, 0});
+    writeSeries(ring, 29);
     EXPECT_EQ(5u, ring.index().overwritten);
     uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * TAG_RECORD_BYTES];
     uint32_t cursor = 0;
@@ -126,8 +126,8 @@ TEST(TagRing, PagesThroughWrappedRingWithCursor) {
         more = out[2] & 1;
         pages++;
     }
-    EXPECT_EQ(20, total);
-    EXPECT_EQ(3, pages);  // 9 + 9 + 2
+    EXPECT_EQ(24, total);
+    EXPECT_EQ(3, pages);  // 10 + 10 + 4
     EXPECT_EQ(5u, firstTag);  // oldest surviving record is the 6th written
 }
 
@@ -259,7 +259,7 @@ TEST(BleSettingsImage, RejectsInvalidImageAndKeepsCurrent) {
     EXPECT_FALSE(deserializeBleSettings(img, sizeof(img) - 1, out));
 }
 
-// Builds a manufacturer-data advert: length, 0xFF, company ID (LE), then 13 content bytes.
+// Builds a manufacturer-data advert: length, 0xFF, company ID (LE), then 11 content bytes.
 static void buildTagAdvert(uint8_t out[4 + TAG_CONTENT_BYTES], uint16_t company) {
     out[0] = 3 + TAG_CONTENT_BYTES;
     out[1] = 0xFF;
@@ -274,7 +274,7 @@ TEST(TagScanner, ExtractsContentForCustomCompanyId) {
     uint8_t content[TAG_CONTENT_BYTES] = {0};
     ASSERT_TRUE(tagAdvertContent(adv, sizeof(adv), content));
     EXPECT_EQ(0xA0, content[0]);
-    EXPECT_EQ(0xAC, content[TAG_CONTENT_BYTES - 1]);
+    EXPECT_EQ(0xAA, content[TAG_CONTENT_BYTES - 1]);
 }
 
 TEST(TagScanner, RejectsAppleAdvert) {
@@ -298,7 +298,7 @@ TEST(TagScanner, RejectsWrongLengthAndTruncatedField) {
     uint8_t adv[4 + TAG_CONTENT_BYTES];
     buildTagAdvert(adv, TAG_CUSTOM_COMPANY_ID);
     uint8_t content[TAG_CONTENT_BYTES];
-    adv[0] = 0x0A;  // content length 7, not 13
+    adv[0] = 0x0A;  // content length 7, not 11
     EXPECT_FALSE(tagAdvertContent(adv, sizeof(adv), content));
     buildTagAdvert(adv, TAG_CUSTOM_COMPANY_ID);
     EXPECT_FALSE(tagAdvertContent(adv, sizeof(adv) - 1, content));  // field runs past the end

@@ -9,12 +9,12 @@ namespace sensor_node {
 // 2024-05-15 20:50 UTC, the same floor the clkreboot command uses.
 constexpr uint32_t CLOCK_FLOOR_UNIX = 1715770351UL;
 
-// Set B advert content: 2-byte salt, 2-byte counter, 6-byte encrypted CustID, 3-byte tag.
-constexpr size_t TAG_CONTENT_BYTES = 13;
+// Set B advert content: 2-byte salt, 2-byte counter, 4-byte encrypted CustID, 3-byte tag.
+constexpr size_t TAG_CONTENT_BYTES = 11;
 // Stored record: u32 Unix time (little-endian), then the content.
 constexpr size_t TAG_RECORD_BYTES = 4 + TAG_CONTENT_BYTES;
-// 4 + 9 * 17 = 157 for the page, plus the 4-byte timestamp header = 161 <= 167 encrypted.
-constexpr uint8_t TAG_PAGE_RECORDS = 9;
+// 4 + 10 * 15 = 154 for the page, plus the 4-byte timestamp header = 158 <= 167 encrypted.
+constexpr uint8_t TAG_PAGE_RECORDS = 10;
 constexpr size_t PAGE_HEADER = 4;
 // Logical cursors travel as u16 on the wire, so the ring holds at most this many records.
 constexpr uint32_t TAG_RING_MAX_SLOTS = 65535;
@@ -49,7 +49,7 @@ inline TagRecord decodeRecord(const uint8_t* in) {
   return r;
 }
 
-// Wire page body: u16 nextCursor, u8 flags (bit 0 = more), u8 count, then count x 17-byte records.
+// Wire page body: u16 nextCursor, u8 flags (bit 0 = more), u8 count, then count x 15-byte records.
 // Returns bytes written, or 0 if out is too small.
 inline size_t encodePage(const TagRecord* page, uint8_t got, uint32_t nextCursor, bool more, uint8_t* out, size_t outLen) {
   size_t need = PAGE_HEADER + (size_t)got * TAG_RECORD_BYTES;
