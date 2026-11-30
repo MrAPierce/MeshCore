@@ -2,12 +2,15 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 namespace sensor_node {
 
 // 2024-05-15 20:50 UTC, the same floor the clkreboot command uses.
 constexpr uint32_t CLOCK_FLOOR_UNIX = 1715770351UL;
 constexpr uint8_t TAG_PAGE_RECORDS = 19;
+constexpr size_t TAG_IMAGE_HEADER = 14;
+constexpr size_t TAG_IMAGE_ENTRY = 12;
 
 struct TagEntry {
   uint32_t hour;  // UTC hours since epoch
@@ -69,6 +72,43 @@ public:
   uint32_t evictedDays() const { return _evictedDays; }
   uint32_t evictedEntries() const { return _evictedEntries; }
 
+  static constexpr size_t MAX_IMAGE_BYTES = TAG_IMAGE_HEADER + (size_t)CAP * TAG_IMAGE_ENTRY;
+
+  // Little-endian image: "TLG1", u16 count, u32 evictedDays, u32 evictedEntries, then entries.
+  // Returns bytes written, or 0 if out is too small.
+  size_t serialize(uint8_t* out, size_t outLen) const {
+    size_t need = TAG_IMAGE_HEADER + (size_t)_n * TAG_IMAGE_ENTRY;
+    if (outLen < need) return 0;
+    memcpy(out, "TLG1", 4);
+    put16(out + 4, _n);
+    put32(out + 6, _evictedDays);
+    put32(out + 10, _evictedEntries);
+    uint8_t* p = out + TAG_IMAGE_HEADER;
+    for (uint16_t i = 0; i < _n; i++, p += TAG_IMAGE_ENTRY) {
+      put32(p, _e[i].hour);
+      memcpy(p + 4, _e[i].mac, 6);
+      put16(p + 10, _e[i].count);
+    }
+    return need;
+  }
+
+  // Replaces the log only if the whole image is valid. Returns false otherwise.
+  bool deserialize(const uint8_t* in, size_t inLen) {
+    if (inLen < TAG_IMAGE_HEADER || memcmp(in, "TLG1", 4) != 0) return false;
+    uint16_t n = get16(in + 4);
+    if (n > CAP || inLen != TAG_IMAGE_HEADER + (size_t)n * TAG_IMAGE_ENTRY) return false;
+    const uint8_t* p = in + TAG_IMAGE_HEADER;
+    for (uint16_t i = 0; i < n; i++, p += TAG_IMAGE_ENTRY) {
+      _e[i].hour = get32(p);
+      memcpy(_e[i].mac, p + 4, 6);
+      _e[i].count = get16(p + 10);
+    }
+    _n = n;
+    _evictedDays = get32(in + 6);
+    _evictedEntries = get32(in + 10);
+    return true;
+  }
+
   // UTC day (hour / 24) of the oldest retained entry, or 0 when empty.
   uint32_t oldestDay() const {
     if (_n == 0) return 0;
@@ -92,6 +132,17 @@ private:
     }
     return true;
   }
+
+  static void put16(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+  }
+  static void put32(uint8_t* p, uint32_t v) {
+    put16(p, v);
+    put16(p + 2, v >> 16);
+  }
+  static uint16_t get16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+  static uint32_t get32(const uint8_t* p) { return get16(p) | ((uint32_t)get16(p + 2) << 16); }
 
   bool evictOldestDay() {
     if (_n == 0) return false;

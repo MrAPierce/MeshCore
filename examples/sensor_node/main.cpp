@@ -7,8 +7,44 @@
   static UITask ui_task(display);
 #endif
 
-// RAM-backed for now; flash-backed retention is the next step.
+// Flash-backed snapshots. The RAM log is the working set; it is saved at most
+// once per TAG_SAVE_INTERVAL_MS while dirty, so a reset loses at most that window.
 constexpr uint16_t TAG_LOG_CAP = 512;
+constexpr unsigned long TAG_SAVE_INTERVAL_MS = 10UL * 60UL * 1000UL;
+static const char* BLE_SETTINGS_FILE = "/ble_settings.bin";
+static const char* TAG_LOG_FILE = "/tag_log.bin";
+
+static FILESYSTEM* node_fs = NULL;
+static uint8_t node_image[sensor_node::TagLog<TAG_LOG_CAP>::MAX_IMAGE_BYTES];
+
+static bool readNodeFile(const char* path, uint8_t* buf, size_t cap, size_t& len) {
+  if (!node_fs->exists(path)) return false;
+#if defined(RP2040_PLATFORM)
+  File file = node_fs->open(path, "r");
+#else
+  File file = node_fs->open(path);
+#endif
+  if (!file) return false;
+  len = file.size();
+  bool ok = len <= cap && file.read(buf, len) == len;
+  file.close();
+  return ok;
+}
+
+static bool writeNodeFile(const char* path, const uint8_t* buf, size_t len) {
+#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+  node_fs->remove(path);
+  File file = node_fs->open(path, FILE_O_WRITE);
+#elif defined(RP2040_PLATFORM)
+  File file = node_fs->open(path, "w");
+#else
+  File file = node_fs->open(path, "w", true);
+#endif
+  if (!file) return false;
+  bool ok = file.write(buf, len) == len;
+  file.close();
+  return ok;
+}
 
 class SensorNodeMesh : public SensorMesh {
 public:
@@ -22,15 +58,48 @@ public:
   bool onTagAdvert(const uint8_t mac[6]) {
     uint32_t now = getRTCClock()->getCurrentTime();
     if (!sensor_node::inScanWindow(ble_settings, now)) return false;
-    return tag_log.recordAdvert(now, mac);
+    bool ok = tag_log.recordAdvert(now, mac);
+    if (ok) tags_dirty = true;
+    return ok;
   }
 
   sensor_node::BleSettings& bleSettings() { return ble_settings; }
-  const sensor_node::TagLog<TAG_LOG_CAP>& tagLog() const { return tag_log; }
+  sensor_node::TagLog<TAG_LOG_CAP>& tagLog() { return tag_log; }
+
+  void loadNodeState() {
+    size_t len = 0;
+    if (readNodeFile(BLE_SETTINGS_FILE, node_image, sizeof(node_image), len)) {
+      if (!sensor_node::deserializeBleSettings(node_image, len, ble_settings)) {
+        Serial.println("ble settings file invalid, using defaults");
+      }
+    }
+    if (readNodeFile(TAG_LOG_FILE, node_image, sizeof(node_image), len)) {
+      if (!tag_log.deserialize(node_image, len)) {
+        Serial.println("tag log file invalid, starting empty");
+      }
+    }
+  }
+
+  void saveBleSettings() {
+    size_t n = sensor_node::serializeBleSettings(ble_settings, node_image);
+    writeNodeFile(BLE_SETTINGS_FILE, node_image, n);
+  }
+
+  // Saves the tag log when dirty and the interval has elapsed.
+  void persistTagsIfDue(unsigned long nowMs) {
+    if (!tags_dirty || nowMs - last_tag_save_ms < TAG_SAVE_INTERVAL_MS) return;
+    size_t n = tag_log.serialize(node_image, sizeof(node_image));
+    if (n > 0 && writeNodeFile(TAG_LOG_FILE, node_image, n)) {
+      tags_dirty = false;
+      last_tag_save_ms = nowMs;
+    }
+  }
 
 protected:
   sensor_node::BleSettings ble_settings;
   sensor_node::TagLog<TAG_LOG_CAP> tag_log;
+  bool tags_dirty = false;
+  unsigned long last_tag_save_ms = 0;
 
   void onSensorDataRead() override { }
 
@@ -46,7 +115,9 @@ protected:
         strcpy(reply, "ERR usage: ble on|off|hours|tz|interval|duration|status");
         return true;
       }
-      return sensor_node::applyBleCommand(ble_settings, args, reply, 80);
+      bool handled = sensor_node::applyBleCommand(ble_settings, args, reply, 80);
+      if (handled && strcmp(reply, "OK") == 0) saveBleSettings();
+      return handled;
     }
     if (strcmp(command, "tags") == 0) {
       snprintf(reply, 80, "tags n=%u cap=%u evicted_days=%lu evicted=%lu oldest_day=%lu",
@@ -109,6 +180,7 @@ void setup() {
 #else
   #error "need to define filesystem"
 #endif
+  node_fs = fs;
   if (!store.load("_main", the_mesh.self_id)) {
     MESH_DEBUG_PRINTLN("Generating new keypair");
     the_mesh.self_id = radio_new_identity();   // create new random identity
@@ -126,6 +198,7 @@ void setup() {
 
   sensors.begin();
 
+  the_mesh.loadNodeState();
   the_mesh.begin(fs);
 
 #ifdef DISPLAY_CLASS
@@ -172,6 +245,7 @@ void loop() {
   }
 
   board.loop();   // let the board feed its watchdog, run periodic housekeeping
+  the_mesh.persistTagsIfDue(millis());
 
   the_mesh.loop();
   sensors.loop();

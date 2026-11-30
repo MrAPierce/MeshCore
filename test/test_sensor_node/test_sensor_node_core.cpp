@@ -112,6 +112,69 @@ TEST(BleCommand, ReturnsFalseForUnknownSubcommand) {
     EXPECT_FALSE(applyBleCommand(s, "bogus 1", reply, sizeof(reply)));
 }
 
+TEST(BleSettingsImage, RoundTripsAllFields) {
+    BleSettings s;
+    s.enabled = false;
+    s.startHour = 7;
+    s.endHour = 19;
+    s.tzHours = -5;
+    s.intervalMs = 2000;
+    s.durationMs = 300;
+    uint8_t img[BLE_SETTINGS_BYTES];
+    ASSERT_EQ(BLE_SETTINGS_BYTES, serializeBleSettings(s, img));
+    BleSettings out;
+    ASSERT_TRUE(deserializeBleSettings(img, sizeof(img), out));
+    EXPECT_FALSE(out.enabled);
+    EXPECT_EQ(7, out.startHour);
+    EXPECT_EQ(19, out.endHour);
+    EXPECT_EQ(-5, out.tzHours);
+    EXPECT_EQ(2000, out.intervalMs);
+    EXPECT_EQ(300, out.durationMs);
+}
+
+TEST(BleSettingsImage, RejectsInvalidImageAndKeepsCurrent) {
+    BleSettings s;
+    uint8_t img[BLE_SETTINGS_BYTES];
+    serializeBleSettings(s, img);
+    img[2] = 20;  // start 20 >= end 18
+    BleSettings out;
+    out.startHour = 1;
+    EXPECT_FALSE(deserializeBleSettings(img, sizeof(img), out));
+    EXPECT_EQ(1, out.startHour);
+    EXPECT_FALSE(deserializeBleSettings(img, sizeof(img) - 1, out));
+}
+
+TEST(TagLogImage, RoundTripsEntriesAndEvictionCounters) {
+    TagLog<8> src;
+    src.recordAdvert(T0, MAC_A);
+    src.recordAdvert(T0 + 60, MAC_A);
+    src.recordAdvert(T0 + 120, MAC_B);
+    uint8_t img[TagLog<8>::MAX_IMAGE_BYTES];
+    size_t n = src.serialize(img, sizeof(img));
+    ASSERT_EQ(TAG_IMAGE_HEADER + 2 * TAG_IMAGE_ENTRY, n);
+
+    TagLog<8> dst;
+    ASSERT_TRUE(dst.deserialize(img, n));
+    EXPECT_EQ(2, dst.size());
+    EXPECT_EQ(3u, dst.hourTotal(T0 / 3600));
+}
+
+TEST(TagLogImage, RejectsCorruptImageAndLeavesLogUnchanged) {
+    TagLog<8> log;
+    log.recordAdvert(T0, MAC_A);
+    uint8_t img[TagLog<8>::MAX_IMAGE_BYTES];
+    size_t n = log.serialize(img, sizeof(img));
+
+    TagLog<8> dst;
+    dst.recordAdvert(T0, MAC_B);
+    img[0] = 'X';
+    EXPECT_FALSE(dst.deserialize(img, n));
+    img[0] = 'T';
+    EXPECT_FALSE(dst.deserialize(img, n - 1));
+    EXPECT_EQ(1, dst.size());
+    EXPECT_EQ(1u, dst.hourTotal(T0 / 3600));
+}
+
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

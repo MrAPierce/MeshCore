@@ -16,9 +16,12 @@ struct BleSettings {
   uint16_t durationMs; // scan window within each interval
 
   BleSettings()
-      : enabled(true), startHour(6), endHour(20), tzHours(0),
+      : enabled(true), startHour(6), endHour(18), tzHours(0),
         intervalMs(100), durationMs(50) {}
 };
+
+constexpr size_t BLE_SETTINGS_BYTES = 10;
+constexpr uint8_t BLE_SETTINGS_VERSION = 1;
 
 // Returns NULL when valid, otherwise a short reason.
 inline const char* validateBleSettings(const BleSettings& s) {
@@ -28,6 +31,36 @@ inline const char* validateBleSettings(const BleSettings& s) {
   if (s.intervalMs < 3 || s.intervalMs > 10240) return "interval must be 3-10240 ms";
   if (s.durationMs < 3 || s.durationMs > s.intervalMs) return "duration must be 3 ms to interval";
   return NULL;
+}
+
+// Fixed-size little-endian image: version, enabled, start, end, tz, interval, duration.
+inline size_t serializeBleSettings(const BleSettings& s, uint8_t* out) {
+  out[0] = BLE_SETTINGS_VERSION;
+  out[1] = s.enabled ? 1 : 0;
+  out[2] = s.startHour;
+  out[3] = s.endHour;
+  out[4] = (uint8_t)s.tzHours;
+  out[5] = (uint8_t)(s.intervalMs & 0xFF);
+  out[6] = (uint8_t)(s.intervalMs >> 8);
+  out[7] = (uint8_t)(s.durationMs & 0xFF);
+  out[8] = (uint8_t)(s.durationMs >> 8);
+  out[9] = 0;
+  return BLE_SETTINGS_BYTES;
+}
+
+// Returns false, leaving s unchanged, if the image is the wrong size, version, or invalid.
+inline bool deserializeBleSettings(const uint8_t* in, size_t len, BleSettings& s) {
+  if (len != BLE_SETTINGS_BYTES || in[0] != BLE_SETTINGS_VERSION) return false;
+  BleSettings next;
+  next.enabled = in[1] != 0;
+  next.startHour = in[2];
+  next.endHour = in[3];
+  next.tzHours = (int8_t)in[4];
+  next.intervalMs = (uint16_t)(in[5] | (in[6] << 8));
+  next.durationMs = (uint16_t)(in[7] | (in[8] << 8));
+  if (validateBleSettings(next) != NULL) return false;
+  s = next;
+  return true;
 }
 
 // True when the UTC unix time falls in the configured local daylight window.
