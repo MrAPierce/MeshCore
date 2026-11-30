@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "../../examples/sensor_node/TagLog.h"
 #include "../../examples/sensor_node/BleSettings.h"
+#include "../../examples/sensor_node/TagScanner.h"
 
 using namespace sensor_node;
 
@@ -219,6 +220,35 @@ TEST(TagLogPage, WalksWholeLogAcrossPagesAndHonoursHourWindow) {
     }
     EXPECT_EQ(45, total);
     EXPECT_EQ(3, pages);  // 19 + 19 + 7 matches; the other-hour record is scanned but not returned
+}
+
+TEST(TagScanner, MatchesSetAOfflineFindingAdvert) {
+    const uint8_t adv[] = {0x05, 0xFF, 0x4C, 0x00, 0x12, 0x19};
+    EXPECT_TRUE(isTagAdvert(adv, sizeof(adv)));
+}
+
+TEST(TagScanner, MatchesSetBPlaceholderCompanyId) {
+    const uint8_t adv[] = {0x03, 0xFF, 0xFF, 0xFF};
+    EXPECT_TRUE(isTagAdvert(adv, sizeof(adv)));
+}
+
+TEST(TagScanner, RejectsAppleAdvertWithoutOfflineFindingType) {
+    const uint8_t noType[] = {0x03, 0xFF, 0x4C, 0x00};
+    const uint8_t wrongType[] = {0x05, 0xFF, 0x4C, 0x00, 0x10, 0x19};
+    EXPECT_FALSE(isTagAdvert(noType, sizeof(noType)));
+    EXPECT_FALSE(isTagAdvert(wrongType, sizeof(wrongType)));
+}
+
+TEST(TagScanner, FindsManufacturerDataAfterOtherAdStructures) {
+    const uint8_t adv[] = {0x02, 0x01, 0x06, 0x05, 0xFF, 0x4C, 0x00, 0x12, 0x19};
+    EXPECT_TRUE(isTagAdvert(adv, sizeof(adv)));
+}
+
+TEST(TagScanner, RejectsTruncatedFieldAndOtherCompanies) {
+    const uint8_t otherCompany[] = {0x03, 0xFF, 0x06, 0x00};
+    const uint8_t truncated[] = {0x09, 0xFF, 0xFF, 0xFF};
+    EXPECT_FALSE(isTagAdvert(otherCompany, sizeof(otherCompany)));
+    EXPECT_FALSE(isTagAdvert(truncated, sizeof(truncated)));
 }
 
 int main(int argc, char **argv) {
