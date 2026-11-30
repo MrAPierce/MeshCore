@@ -19,7 +19,7 @@ static unsigned long esp_next_check_ms = 0;
 // Bluedroid calls onResult from the BLE task, so it only copies the MAC into this
 // ring buffer. scannerTick() delivers the MACs from the main loop context.
 static const uint8_t ESP_QUEUE_LEN = 16;
-static uint8_t esp_queue[ESP_QUEUE_LEN][6];
+static uint8_t esp_queue[ESP_QUEUE_LEN][TAG_CONTENT_BYTES];
 static uint8_t esp_q_head = 0;  // next write slot
 static uint8_t esp_q_tail = 0;  // next read slot
 static portMUX_TYPE esp_queue_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -28,16 +28,8 @@ static ScanCounters esp_counts;  // guarded by esp_queue_mux
 class EspTagAdvertCallbacks : public BLEAdvertisedDeviceCallbacks {
 public:
   void onResult(BLEAdvertisedDevice dev) override {
-    bool tag = isTagAdvert(dev.getPayload(), dev.getPayloadLength());
-
-    // Bluedroid stores the address MSB-first, the nRF52 path is LSB-first. Reverse it
-    // so the same advertiser produces the same MAC on both platforms.
-    uint8_t mac[6] = {0};
-    if (tag) {
-      BLEAddress addr = dev.getAddress();
-      const uint8_t* native = *addr.getNative();
-      for (int i = 0; i < 6; i++) mac[i] = native[5 - i];
-    }
+    uint8_t content[TAG_CONTENT_BYTES];
+    bool tag = tagAdvertContent(dev.getPayload(), dev.getPayloadLength(), content);
 
     portENTER_CRITICAL(&esp_queue_mux);
     esp_counts.seen++;
@@ -45,7 +37,7 @@ public:
       esp_counts.matched++;
       uint8_t next = (esp_q_head + 1) % ESP_QUEUE_LEN;
       if (next != esp_q_tail) {  // queue full: drop the newest advert
-        memcpy(esp_queue[esp_q_head], mac, 6);
+        memcpy(esp_queue[esp_q_head], content, TAG_CONTENT_BYTES);
         esp_q_head = next;
       } else {
         esp_counts.dropped++;
@@ -68,16 +60,16 @@ static ScanStatus scannerStatus() {
 
 static void espDrainQueue() {
   for (;;) {
-    uint8_t mac[6];
+    uint8_t content[TAG_CONTENT_BYTES];
     portENTER_CRITICAL(&esp_queue_mux);
     bool have = esp_q_tail != esp_q_head;
     if (have) {
-      memcpy(mac, esp_queue[esp_q_tail], 6);
+      memcpy(content, esp_queue[esp_q_tail], TAG_CONTENT_BYTES);
       esp_q_tail = (esp_q_tail + 1) % ESP_QUEUE_LEN;
     }
     portEXIT_CRITICAL(&esp_queue_mux);
     if (!have) return;
-    esp_report_fn(mac);
+    esp_report_fn(content);
   }
 }
 

@@ -6,8 +6,8 @@
 
 namespace sensor_node {
 
-// Called once per matching advert with the advertiser MAC, LSB-first on every platform.
-typedef void (*TagReportFn)(const uint8_t mac[6]);
+// Called once per matching advert with the Set B content (TAG_CONTENT_BYTES). The caller stamps the time.
+typedef void (*TagReportFn)(const uint8_t content[TAG_CONTENT_BYTES]);
 
 // Counts since boot. seen = every advert delivered by the stack, matched = passed the
 // tag filter, dropped = matched but lost before reaching TagReportFn.

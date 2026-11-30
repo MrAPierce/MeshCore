@@ -19,9 +19,10 @@ static ScanCounters nrf_counts;
 static void nrfOnScanReport(ble_gap_evt_adv_report_t* report) {
   if (!nrf_scanner_on) return;
   nrf_counts.seen++;
-  if (isTagAdvert(report->data.p_data, report->data.len)) {
+  uint8_t content[TAG_CONTENT_BYTES];
+  if (tagAdvertContent(report->data.p_data, report->data.len, content)) {
     nrf_counts.matched++;
-    nrf_report_fn(report->peer_addr.addr);
+    nrf_report_fn(content);
   }
   Bluefruit.Scanner.resume();
 }
