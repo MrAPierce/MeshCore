@@ -10,6 +10,20 @@ static const uint8_t MAC_B[6] = {9, 8, 7, 6, 5, 4};
 // 2024-06-01 10:00:00 UTC, comfortably above the clock floor.
 static const uint32_t T0 = 1717236000UL;
 
+TEST(HourlySeries, StartsAtCurrentHourWhenLogIsEmpty) {
+    EXPECT_EQ(500u, hourlySeriesStart(500, 0, false, 336));
+}
+
+TEST(HourlySeries, StartsAtOldestRetainedHourWithinWindow) {
+    EXPECT_EQ(480u, hourlySeriesStart(500, 480, true, 336));
+}
+
+TEST(HourlySeries, ClampsStartToSeriesWindow) {
+    // Oldest record is hour 100, but the window only reaches back 1000 or 336 hours from hour 1164.
+    EXPECT_EQ(164u, hourlySeriesStart(1164, 100, true, 1000));
+    EXPECT_EQ(828u, hourlySeriesStart(1164, 100, true, 336));
+}
+
 TEST(TagLog, RejectsRecordsBelowClockFloor) {
     TagLog<8> log;
     EXPECT_FALSE(log.recordAdvert(CLOCK_FLOOR_UNIX - 1, MAC_A));

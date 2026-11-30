@@ -15,6 +15,8 @@ constexpr unsigned long TAG_SAVE_INTERVAL_MS = 10UL * 60UL * 1000UL;
 static const char* BLE_SETTINGS_FILE = "/ble_settings.bin";
 static const char* TAG_LOG_FILE = "/tag_log.bin";
 constexpr uint8_t REQ_TYPE_GET_TAG_PAGE = 0x07;   // SensorMesh uses 0x00-0x06 and 0x08-0x09
+constexpr int HOURLY_SERIES_SLOTS = 24 * 14;      // built-in hourly-total series, two weeks
+constexpr uint32_t SECS_PER_HOUR = 3600;
 
 static FILESYSTEM* node_fs = NULL;
 static uint8_t node_image[sensor_node::TagLog<TAG_LOG_CAP>::MAX_IMAGE_BYTES];
@@ -48,10 +50,19 @@ static bool writeNodeFile(const char* path, const uint8_t* buf, size_t len) {
   return ok;
 }
 
+// TimeSeriesData::recordData() gates on the clock, so each hourly sample is stamped
+// with its hour start. The live clock would drift past the 3600 s gate.
+class HourStampClock : public mesh::RTCClock {
+public:
+  uint32_t stamp = 0;
+  uint32_t getCurrentTime() override { return stamp; }
+  void setCurrentTime(uint32_t time) override { stamp = time; }
+};
+
 class SensorNodeMesh : public SensorMesh {
 public:
   SensorNodeMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables)
-     : SensorMesh(board, radio, ms, rng, rtc, tables)
+     : SensorMesh(board, radio, ms, rng, rtc, tables), hourly_totals(hourly_data, HOURLY_SERIES_SLOTS, SECS_PER_HOUR)
   {
   }
 
@@ -107,16 +118,41 @@ public:
     }
   }
 
+  // Appends one hourly total for every UTC hour that has finished since the last call.
+  // Hours with no tags record 0. The first call after boot rebuilds recent hours from the tag log.
+  void tickHourlyTotals() {
+    uint32_t now = getRTCClock()->getCurrentTime();
+    if (now < sensor_node::CLOCK_FLOOR_UNIX) return;
+    uint32_t currentHour = now / SECS_PER_HOUR;
+    if (!totals_started) {
+      next_total_hour = sensor_node::hourlySeriesStart(currentHour, tag_log.oldestDay() * 24, tag_log.size() > 0, HOURLY_SERIES_SLOTS);
+      totals_started = true;
+    }
+    while (next_total_hour < currentHour) {
+      stamp_clock.stamp = next_total_hour * SECS_PER_HOUR;
+      hourly_totals.recordData(&stamp_clock, (float)tag_log.hourTotal(next_total_hour));
+      next_total_hour++;
+    }
+  }
+
 protected:
   sensor_node::BleSettings ble_settings;
   sensor_node::TagLog<TAG_LOG_CAP> tag_log;
   bool tags_dirty = false;
   unsigned long last_tag_save_ms = 0;
+  float hourly_data[HOURLY_SERIES_SLOTS];
+  TimeSeriesData hourly_totals;
+  HourStampClock stamp_clock;
+  bool totals_started = false;
+  uint32_t next_total_hour = 0;
 
   void onSensorDataRead() override { }
 
+  // Hourly total across all tags. Reports 0 for an hour with no tags and NAN when the range has no samples.
   int querySeriesData(uint32_t start_secs_ago, uint32_t end_secs_ago, MinMaxAvg dest[], int max_num) override {
-    return 0;
+    if (max_num < 1) return 0;
+    hourly_totals.calcMinMaxAvg(getRTCClock(), start_secs_ago, end_secs_ago, &dest[0], TELEM_CHANNEL_SELF, LPP_GENERIC_SENSOR);
+    return 1;
   }
 
   bool handleCustomCommand(uint32_t sender_timestamp, char* command, char* reply) override {
@@ -313,6 +349,7 @@ void loop() {
 
   board.loop();   // let the board feed its watchdog, run periodic housekeeping
   the_mesh.persistTagsIfDue(millis());
+  the_mesh.tickHourlyTotals();
   scannerTick(millis());
 
   the_mesh.loop();

@@ -183,4 +183,14 @@ private:
   }
 };
 
+// First UTC hour to feed into the hourly-total series after boot. It starts at the
+// oldest retained hour, at most `slots` hours back, or at the current hour when the
+// log is empty (so no zeros are invented for hours before the node held any records).
+inline uint32_t hourlySeriesStart(uint32_t currentHour, uint32_t oldestHour, bool hasRecords, uint32_t slots) {
+  if (!hasRecords) return currentHour;
+  uint32_t window = currentHour > slots ? currentHour - slots : 0;
+  uint32_t start = oldestHour > window ? oldestHour : window;
+  return start > currentHour ? currentHour : start;
+}
+
 }  // namespace sensor_node
