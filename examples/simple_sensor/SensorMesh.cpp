@@ -249,7 +249,7 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
     getRNG()->random(&reply_data[12], 2);   // just some entropy for better packet-hash uniqueness
     return 12 + 2;
   }
-  return 0;  // unknown command
+  return handleAppRequest(perms, req_type, payload, payload_len, reply_data);  // 0 if unknown
 }
 
 mesh::Packet* SensorMesh::createSelfAdvert() {

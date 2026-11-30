@@ -8,7 +8,9 @@ namespace sensor_node {
 
 // 2024-05-15 20:50 UTC, the same floor the clkreboot command uses.
 constexpr uint32_t CLOCK_FLOOR_UNIX = 1715770351UL;
-constexpr uint8_t TAG_PAGE_RECORDS = 19;
+constexpr uint8_t TAG_PAGE_RECORDS = 19;   // 4 (timestamp) + 4 (page header) + 19 * 8 = 160 <= 167 encrypted
+constexpr size_t PAGE_HEADER = 4;
+constexpr size_t PAGE_ENTRY = 8;
 constexpr size_t TAG_IMAGE_HEADER = 14;
 constexpr size_t TAG_IMAGE_ENTRY = 12;
 
@@ -64,6 +66,25 @@ public:
     }
     nextCursor = i;
     return got;
+  }
+
+  // Wire page body: u16 nextCursor, u8 flags (bit 0 = more), u8 count, then count x (6-byte MAC, u16 count).
+  // Returns bytes written, or 0 if out is too small.
+  size_t writePage(uint32_t startHour, uint32_t endHour, uint16_t cursor, uint8_t* out, size_t outLen) const {
+    TagEntry page[TAG_PAGE_RECORDS];
+    uint16_t next = cursor;
+    uint8_t got = readPage(startHour, endHour, cursor, page, TAG_PAGE_RECORDS, next);
+    size_t need = PAGE_HEADER + (size_t)got * PAGE_ENTRY;
+    if (outLen < need) return 0;
+    put16(out, next);
+    out[2] = hasMore(next) ? 1 : 0;
+    out[3] = got;
+    uint8_t* p = out + PAGE_HEADER;
+    for (uint8_t i = 0; i < got; i++, p += PAGE_ENTRY) {
+      memcpy(p, page[i].mac, 6);
+      put16(p + 6, page[i].count);
+    }
+    return need;
   }
 
   bool hasMore(uint16_t cursor) const { return cursor < _n; }

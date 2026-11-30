@@ -118,6 +118,8 @@ protected:
   virtual void onSensorDataRead() = 0;   // for app to implement
   virtual int querySeriesData(uint32_t start_secs_ago, uint32_t end_secs_ago, MinMaxAvg dest[], int max_num) = 0;  // for app to implement
   virtual bool handleCustomCommand(uint32_t sender_timestamp, char* command, char* reply) { return false; }
+  // App-defined encrypted request types. Writes the reply after the 4-byte timestamp; returns total reply length or 0.
+  virtual uint8_t handleAppRequest(uint8_t perms, uint8_t req_type, const uint8_t* payload, size_t payload_len, uint8_t* reply) { return 0; }
 
   // Mesh overrides
   float getAirtimeBudgetFactor() const override;

@@ -13,6 +13,7 @@ constexpr uint16_t TAG_LOG_CAP = 512;
 constexpr unsigned long TAG_SAVE_INTERVAL_MS = 10UL * 60UL * 1000UL;
 static const char* BLE_SETTINGS_FILE = "/ble_settings.bin";
 static const char* TAG_LOG_FILE = "/tag_log.bin";
+constexpr uint8_t REQ_TYPE_GET_TAG_PAGE = 0x07;   // SensorMesh uses 0x00-0x06 and 0x08-0x09
 
 static FILESYSTEM* node_fs = NULL;
 static uint8_t node_image[sensor_node::TagLog<TAG_LOG_CAP>::MAX_IMAGE_BYTES];
@@ -65,6 +66,16 @@ public:
 
   sensor_node::BleSettings& bleSettings() { return ble_settings; }
   sensor_node::TagLog<TAG_LOG_CAP>& tagLog() { return tag_log; }
+
+  // Request payload (little-endian): u32 startHour, u32 endHour, u16 cursor.
+  uint8_t handleAppRequest(uint8_t perms, uint8_t req_type, const uint8_t* payload, size_t payload_len, uint8_t* reply) override {
+    if (req_type != REQ_TYPE_GET_TAG_PAGE || (perms & PERM_ACL_ROLE_MASK) < PERM_ACL_READ_ONLY || payload_len < 10) return 0;
+    uint32_t startHour = payload[0] | (payload[1] << 8) | (payload[2] << 16) | ((uint32_t)payload[3] << 24);
+    uint32_t endHour = payload[4] | (payload[5] << 8) | (payload[6] << 16) | ((uint32_t)payload[7] << 24);
+    uint16_t cursor = payload[8] | (payload[9] << 8);
+    size_t n = tag_log.writePage(startHour, endHour, cursor, reply + 4, MAX_PACKET_PAYLOAD - 4);
+    return n == 0 ? 0 : 4 + n;
+  }
 
   void loadNodeState() {
     size_t len = 0;

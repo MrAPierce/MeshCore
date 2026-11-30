@@ -175,6 +175,52 @@ TEST(TagLogImage, RejectsCorruptImageAndLeavesLogUnchanged) {
     EXPECT_EQ(1u, dst.hourTotal(T0 / 3600));
 }
 
+TEST(TagLogPage, EncodesHeaderAndRecordsWithMoreFlag) {
+    TagLog<64> log;
+    uint8_t mac[6] = {0};
+    for (int i = 0; i < 25; i++) {
+        mac[0] = (uint8_t)i;
+        log.recordAdvert(T0, mac);
+    }
+    uint32_t hour = T0 / 3600;
+    uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * PAGE_ENTRY];
+    size_t n = log.writePage(hour, hour + 1, 0, out, sizeof(out));
+    ASSERT_EQ(PAGE_HEADER + TAG_PAGE_RECORDS * PAGE_ENTRY, n);
+    EXPECT_EQ(TAG_PAGE_RECORDS, out[3]);          // count
+    EXPECT_EQ(1, out[2]);                         // more: 6 records remain
+    EXPECT_EQ(TAG_PAGE_RECORDS, out[0] | (out[1] << 8));  // nextCursor
+    EXPECT_EQ(0, out[PAGE_HEADER]);               // first record MAC[0]
+    EXPECT_EQ(1, out[PAGE_HEADER + 6]);           // first record count (LE u16)
+    EXPECT_EQ(0, out[PAGE_HEADER + 7]);
+
+    EXPECT_EQ(0u, log.writePage(hour, hour + 1, 0, out, PAGE_HEADER + 1));  // too small
+}
+
+TEST(TagLogPage, WalksWholeLogAcrossPagesAndHonoursHourWindow) {
+    TagLog<128> log;
+    uint8_t mac[6] = {0};
+    for (int i = 0; i < 45; i++) {
+        mac[0] = (uint8_t)i;
+        log.recordAdvert(T0, mac);
+    }
+    log.recordAdvert(T0 + 3600, MAC_B);  // other hour, must be skipped
+    uint32_t hour = T0 / 3600;
+    uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * PAGE_ENTRY];
+    uint16_t cursor = 0;
+    int pages = 0, total = 0;
+    bool more = true;
+    while (more) {
+        size_t n = log.writePage(hour, hour + 1, cursor, out, sizeof(out));
+        ASSERT_GT(n, 0u);
+        total += out[3];
+        cursor = out[0] | (out[1] << 8);
+        more = out[2] & 1;
+        pages++;
+    }
+    EXPECT_EQ(45, total);
+    EXPECT_EQ(3, pages);  // 19 + 19 + 7 matches; the other-hour record is scanned but not returned
+}
+
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
