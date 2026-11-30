@@ -20,6 +20,24 @@ struct TagEntry {
   uint16_t count;
 };
 
+// Wire page body: u16 nextCursor, u8 flags (bit 0 = more), u8 count, then count x (6-byte MAC, u16 count).
+// Returns bytes written, or 0 if out is too small.
+inline size_t encodePage(const TagEntry* page, uint8_t got, uint32_t nextCursor, bool more, uint8_t* out, size_t outLen) {
+  size_t need = PAGE_HEADER + (size_t)got * PAGE_ENTRY;
+  if (outLen < need) return 0;
+  out[0] = (uint8_t)nextCursor;
+  out[1] = (uint8_t)(nextCursor >> 8);
+  out[2] = more ? 1 : 0;
+  out[3] = got;
+  uint8_t* p = out + PAGE_HEADER;
+  for (uint8_t i = 0; i < got; i++, p += PAGE_ENTRY) {
+    memcpy(p, page[i].mac, 6);
+    p[6] = (uint8_t)page[i].count;
+    p[7] = (uint8_t)(page[i].count >> 8);
+  }
+  return need;
+}
+
 // Sparse per (UTC hour, tag) counts. Oldest UTC day is evicted first when full.
 template <uint16_t CAP>
 class TagLog {
@@ -37,7 +55,7 @@ public:
         return true;
       }
     }
-    if (_n == CAP && !evictOldestDay()) return false;
+    if (_n == CAP && !evictOldestDay(hour / 24)) return false;
     TagEntry& e = _e[_n++];
     e.hour = hour;
     for (int i = 0; i < 6; i++) e.mac[i] = mac[i];
@@ -74,20 +92,15 @@ public:
     TagEntry page[TAG_PAGE_RECORDS];
     uint16_t next = cursor;
     uint8_t got = readPage(startHour, endHour, cursor, page, TAG_PAGE_RECORDS, next);
-    size_t need = PAGE_HEADER + (size_t)got * PAGE_ENTRY;
-    if (outLen < need) return 0;
-    put16(out, next);
-    out[2] = hasMore(next) ? 1 : 0;
-    out[3] = got;
-    uint8_t* p = out + PAGE_HEADER;
-    for (uint8_t i = 0; i < got; i++, p += PAGE_ENTRY) {
-      memcpy(p, page[i].mac, 6);
-      put16(p + 6, page[i].count);
-    }
-    return need;
+    return encodePage(page, got, next, hasMore(next), out, outLen);
   }
 
   bool hasMore(uint16_t cursor) const { return cursor < _n; }
+  void clear() {
+    _n = 0;
+    _evictedDays = 0;
+    _evictedEntries = 0;
+  }
   uint16_t size() const { return _n; }
   uint16_t capacity() const { return CAP; }
   uint32_t evictedDays() const { return _evictedDays; }
@@ -165,9 +178,11 @@ private:
   static uint16_t get16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
   static uint32_t get32(const uint8_t* p) { return get16(p) | ((uint32_t)get16(p + 2) << 16); }
 
-  bool evictOldestDay() {
+  // Only days older than the incoming record are dropped, so a full log of one day refuses new records.
+  bool evictOldestDay(uint32_t incomingDay) {
     if (_n == 0) return false;
     uint32_t day = oldestDay();
+    if (day >= incomingDay) return false;
     uint16_t w = 0;
     for (uint16_t r = 0; r < _n; r++) {
       if (_e[r].hour / 24 == day) {

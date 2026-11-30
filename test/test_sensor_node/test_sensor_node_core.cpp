@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "../../examples/sensor_node/TagLog.h"
+#include "../../examples/sensor_node/DayStore.h"
 #include "../../examples/sensor_node/BleSettings.h"
 #include "../../examples/sensor_node/TagScanner.h"
 
@@ -256,6 +257,100 @@ TEST(TagScanner, RejectsTruncatedFieldAndOtherCompanies) {
     const uint8_t truncated[] = {0x09, 0xFF, 0xFF, 0xFF};
     EXPECT_FALSE(isTagAdvert(otherCompany, sizeof(otherCompany)));
     EXPECT_FALSE(isTagAdvert(truncated, sizeof(truncated)));
+}
+
+TEST(TagLog, RefusesSameDayRecordWhenFullInsteadOfWiping) {
+    TagLog<2> log;
+    uint32_t dayStart = T0 - (T0 % 86400);
+    EXPECT_TRUE(log.recordAdvert(dayStart + 3600, MAC_A));
+    EXPECT_TRUE(log.recordAdvert(dayStart + 7200, MAC_B));
+    EXPECT_FALSE(log.recordAdvert(dayStart + 10800, MAC_A));
+    EXPECT_EQ(2, log.size());
+    EXPECT_EQ(0u, log.evictedDays());
+    EXPECT_EQ(1u, log.hourTotal(dayStart / 3600 + 1));
+}
+
+TEST(DayIndex, DropsOldestDayWhenFourteenAreHeld) {
+    DayIndex idx;
+    uint32_t dropped = 0;
+    for (uint32_t d = 100; d < 114; d++) EXPECT_FALSE(idx.addDay(d, dropped));
+    EXPECT_EQ(14, idx.n);
+    EXPECT_TRUE(idx.addDay(114, dropped));
+    EXPECT_EQ(100u, dropped);
+    EXPECT_EQ(101u, idx.oldestDay());
+    EXPECT_EQ(1u, idx.evictedDays);
+    EXPECT_FALSE(idx.contains(100));
+    EXPECT_TRUE(idx.contains(114));
+}
+
+TEST(DayIndex, RefusesOlderThanAllRetainedDayWhenFull) {
+    DayIndex idx;
+    uint32_t dropped = 0;
+    for (uint32_t d = 100; d < 114; d++) idx.addDay(d, dropped);
+    EXPECT_TRUE(idx.addDay(50, dropped));
+    EXPECT_EQ(50u, dropped);
+    EXPECT_FALSE(idx.contains(50));
+    EXPECT_EQ(100u, idx.oldestDay());
+}
+
+TEST(DayIndexImage, RoundTripsAndRejectsUnorderedDays) {
+    DayIndex src;
+    uint32_t dropped = 0;
+    src.addDay(20, dropped);
+    src.addDay(18, dropped);
+    uint8_t img[DayIndex::MAX_IMAGE_BYTES];
+    size_t n = src.serialize(img, sizeof(img));
+    ASSERT_EQ(DAY_INDEX_HEADER + 2 * 4, n);
+
+    DayIndex dst;
+    ASSERT_TRUE(dst.deserialize(img, n));
+    EXPECT_EQ(2, dst.n);
+    EXPECT_EQ(18u, dst.oldestDay());
+    EXPECT_TRUE(dst.contains(20));
+
+    img[DAY_INDEX_HEADER] = 21;  // first day now 21 > second day 20
+    EXPECT_FALSE(dst.deserialize(img, n));
+    EXPECT_EQ(18u, dst.oldestDay());
+    EXPECT_FALSE(dst.deserialize(img, n - 1));
+}
+
+TEST(DayPage, WalksAcrossDayFilesWithGlobalCursor) {
+    TagLog<8> a, b, c;
+    uint8_t mac[6] = {0};
+    mac[0] = 1; a.recordAdvert(T0, mac);
+    mac[0] = 2; a.recordAdvert(T0, mac);
+    mac[0] = 3; c.recordAdvert(T0 + 86400, mac);
+    TagLog<8>* logs[3] = {&a, &b, &c};
+    auto source = [&](uint8_t i) { return logs[i]; };
+
+    uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * PAGE_ENTRY];
+    uint16_t cursor = 0;
+    int total = 0, requests = 0;
+    bool more = true;
+    while (more && requests < 10) {
+        size_t n = writeDayPage<8>(3, source, 0, 0xFFFFFFFFu, cursor, out, sizeof(out));
+        ASSERT_GT(n, 0u);
+        total += out[3];
+        cursor = out[0] | (out[1] << 8);
+        more = out[2] & 1;
+        requests++;
+    }
+    EXPECT_FALSE(more);
+    EXPECT_EQ(3, total);
+    EXPECT_GE(requests, 2);
+}
+
+TEST(DayPage, SkipsMissingDayFilesAndReportsNoMoreAtEnd) {
+    TagLog<8> only;
+    uint8_t mac[6] = {7};
+    only.recordAdvert(T0, mac);
+    TagLog<8>* logs[2] = {nullptr, &only};
+    auto source = [&](uint8_t i) { return logs[i]; };
+    uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * PAGE_ENTRY];
+    size_t n = writeDayPage<8>(2, source, 0, 0xFFFFFFFFu, 0, out, sizeof(out));
+    ASSERT_GT(n, 0u);
+    EXPECT_EQ(1, out[3]);
+    EXPECT_EQ(0, out[2] & 1);
 }
 
 int main(int argc, char **argv) {

@@ -1,5 +1,6 @@
 #include "../simple_sensor/SensorMesh.h"
 #include "TagLog.h"
+#include "DayStore.h"
 #include "BleSettings.h"
 #include "TagScanner.h"
 
@@ -8,18 +9,23 @@
   static UITask ui_task(display);
 #endif
 
-// Flash-backed snapshots. The RAM log is the working set; it is saved at most
-// once per TAG_SAVE_INTERVAL_MS while dirty, so a reset loses at most that window.
-constexpr uint16_t TAG_LOG_CAP = 512;
+// Flash-backed retention: one file per UTC day (/tg_<day>.bin), listed in DAY_INDEX_FILE.
+// The current day is the RAM working set; it is saved at most once per
+// TAG_SAVE_INTERVAL_MS while dirty, so a reset loses at most that window.
 constexpr unsigned long TAG_SAVE_INTERVAL_MS = 10UL * 60UL * 1000UL;
+constexpr uint32_t SECS_PER_DAY = 86400;
 static const char* BLE_SETTINGS_FILE = "/ble_settings.bin";
-static const char* TAG_LOG_FILE = "/tag_log.bin";
+static const char* DAY_INDEX_FILE = "/tg_index.bin";
 constexpr uint8_t REQ_TYPE_GET_TAG_PAGE = 0x07;   // SensorMesh uses 0x00-0x06 and 0x08-0x09
 constexpr int HOURLY_SERIES_SLOTS = 24 * 14;      // built-in hourly-total series, two weeks
 constexpr uint32_t SECS_PER_HOUR = 3600;
 
 static FILESYSTEM* node_fs = NULL;
-static uint8_t node_image[sensor_node::TagLog<TAG_LOG_CAP>::MAX_IMAGE_BYTES];
+static uint8_t node_image[sensor_node::TagLog<sensor_node::DAY_CAP>::MAX_IMAGE_BYTES];
+
+static void dayPath(uint32_t day, char* path, size_t len) {
+  snprintf(path, len, "/tg_%lu.bin", (unsigned long)day);
+}
 
 static bool readNodeFile(const char* path, uint8_t* buf, size_t cap, size_t& len) {
   if (!node_fs->exists(path)) return false;
@@ -66,18 +72,19 @@ public:
   {
   }
 
-  // Called by the BLE scanner for each matching advert. Returns false when
-  // the advert is outside the daylight window or the clock is not trusted.
+  // Called by the BLE scanner for each matching advert. Returns false when the advert is
+  // outside the daylight window, the clock is not trusted, or the clock has moved to a day
+  // that is not held (for example, backwards).
   bool onTagAdvert(const uint8_t mac[6]) {
     uint32_t now = getRTCClock()->getCurrentTime();
     if (!sensor_node::inScanWindow(ble_settings, now)) return false;
-    bool ok = tag_log.recordAdvert(now, mac);
+    if (!day_started || now / SECS_PER_DAY != current_day || !day_index.contains(current_day)) return false;
+    bool ok = day_log.recordAdvert(now, mac);
     if (ok) tags_dirty = true;
     return ok;
   }
 
   sensor_node::BleSettings& bleSettings() { return ble_settings; }
-  sensor_node::TagLog<TAG_LOG_CAP>& tagLog() { return tag_log; }
 
   // Request payload (little-endian): u32 startHour, u32 endHour, u16 cursor.
   uint8_t handleAppRequest(uint8_t perms, uint8_t req_type, const uint8_t* payload, size_t payload_len, uint8_t* reply) override {
@@ -85,7 +92,9 @@ public:
     uint32_t startHour = payload[0] | (payload[1] << 8) | (payload[2] << 16) | ((uint32_t)payload[3] << 24);
     uint32_t endHour = payload[4] | (payload[5] << 8) | (payload[6] << 16) | ((uint32_t)payload[7] << 24);
     uint16_t cursor = payload[8] | (payload[9] << 8);
-    size_t n = tag_log.writePage(startHour, endHour, cursor, reply + 4, MAX_PACKET_PAYLOAD - 4);
+    size_t n = sensor_node::writeDayPage<sensor_node::DAY_CAP>(
+        day_index.n, [this](uint8_t i) { return dayLogAt(i); },
+        startHour, endHour, cursor, reply + 4, MAX_PACKET_PAYLOAD - 4);
     return n == 0 ? 0 : 4 + n;
   }
 
@@ -96,9 +105,9 @@ public:
         Serial.println("ble settings file invalid, using defaults");
       }
     }
-    if (readNodeFile(TAG_LOG_FILE, node_image, sizeof(node_image), len)) {
-      if (!tag_log.deserialize(node_image, len)) {
-        Serial.println("tag log file invalid, starting empty");
+    if (readNodeFile(DAY_INDEX_FILE, node_image, sizeof(node_image), len)) {
+      if (!day_index.deserialize(node_image, len)) {
+        Serial.println("day index file invalid, starting empty");
       }
     }
   }
@@ -108,36 +117,128 @@ public:
     writeNodeFile(BLE_SETTINGS_FILE, node_image, n);
   }
 
-  // Saves the tag log when dirty and the interval has elapsed.
+  // Keeps current_day in step with the trusted clock. A new day flushes the old day, adds the
+  // new one to the index, and drops the oldest day once RETAINED_DAYS are held. A reboot
+  // mid-day reloads the current day from its file.
+  void syncDay() {
+    uint32_t now = getRTCClock()->getCurrentTime();
+    if (now < sensor_node::CLOCK_FLOOR_UNIX) return;
+    uint32_t day = now / SECS_PER_DAY;
+    if (day_started && day <= current_day) return;
+    if (day_started && tags_dirty && flushCurrentDay()) tags_dirty = false;
+
+    bool isNew = !day_index.contains(day);
+    uint32_t dropped = 0;
+    bool didDrop = day_index.addDay(day, dropped);
+    current_day = day;
+    day_started = true;
+    day_log.clear();
+    if (isNew) writeDayIndex();
+    if (didDrop) removeDay(dropped);
+    if (!isNew) loadDayLog(day, day_log);
+  }
+
+  // Saves the current day when dirty and the interval has elapsed.
   void persistTagsIfDue(unsigned long nowMs) {
     if (!tags_dirty || nowMs - last_tag_save_ms < TAG_SAVE_INTERVAL_MS) return;
-    size_t n = tag_log.serialize(node_image, sizeof(node_image));
-    if (n > 0 && writeNodeFile(TAG_LOG_FILE, node_image, n)) {
+    if (flushCurrentDay()) {
       tags_dirty = false;
       last_tag_save_ms = nowMs;
     }
   }
 
+  // Returns true when there is nothing to save or the save succeeded.
+  bool flushCurrentDay() {
+    if (!day_started || !day_index.contains(current_day)) return true;
+    return writeDay(current_day, day_log);
+  }
+
+  bool writeDay(uint32_t day, const sensor_node::TagLog<sensor_node::DAY_CAP>& log) {
+    char path[24];
+    dayPath(day, path, sizeof(path));
+    size_t n = log.serialize(node_image, sizeof(node_image));
+    return n > 0 && writeNodeFile(path, node_image, n);
+  }
+
+  bool loadDayLog(uint32_t day, sensor_node::TagLog<sensor_node::DAY_CAP>& log) {
+    char path[24];
+    dayPath(day, path, sizeof(path));
+    size_t len = 0;
+    if (!readNodeFile(path, node_image, sizeof(node_image), len)) {
+      log.clear();
+      return false;
+    }
+    if (!log.deserialize(node_image, len)) {
+      Serial.println("day log file invalid, treating as empty");
+      log.clear();
+      return false;
+    }
+    return true;
+  }
+
+  void writeDayIndex() {
+    size_t n = day_index.serialize(node_image, sizeof(node_image));
+    writeNodeFile(DAY_INDEX_FILE, node_image, n);
+  }
+
+  void removeDay(uint32_t day) {
+    char path[24];
+    dayPath(day, path, sizeof(path));
+    if (node_fs->exists(path)) node_fs->remove(path);
+    if (scratch_valid && scratch_day == day) scratch_valid = false;
+  }
+
+  // Past days are loaded one at a time into scratch_log. Page requests walk the
+  // days in order, so each file is read at most once per request.
+  sensor_node::TagLog<sensor_node::DAY_CAP>* scratchFor(uint32_t day) {
+    if (!scratch_valid || scratch_day != day) {
+      loadDayLog(day, scratch_log);
+      scratch_day = day;
+      scratch_valid = true;
+    }
+    return &scratch_log;
+  }
+
+  sensor_node::TagLog<sensor_node::DAY_CAP>* dayLogAt(uint8_t i) {
+    uint32_t day = day_index.days[i];
+    if (day_started && day == current_day) return &day_log;
+    return scratchFor(day);
+  }
+
+  // Hourly total across all tags for one UTC hour. Zero when the day is not held.
+  uint32_t hourTotalFor(uint32_t hour) {
+    uint32_t day = hour / 24;
+    if (day_started && day == current_day) return day_log.hourTotal(hour);
+    if (!day_index.contains(day)) return 0;
+    return scratchFor(day)->hourTotal(hour);
+  }
+
   // Appends one hourly total for every UTC hour that has finished since the last call.
-  // Hours with no tags record 0. The first call after boot rebuilds recent hours from the tag log.
+  // Hours with no tags record 0. The first call after boot rebuilds recent hours from the day files.
   void tickHourlyTotals() {
     uint32_t now = getRTCClock()->getCurrentTime();
     if (now < sensor_node::CLOCK_FLOOR_UNIX) return;
     uint32_t currentHour = now / SECS_PER_HOUR;
     if (!totals_started) {
-      next_total_hour = sensor_node::hourlySeriesStart(currentHour, tag_log.oldestDay() * 24, tag_log.size() > 0, HOURLY_SERIES_SLOTS);
+      next_total_hour = sensor_node::hourlySeriesStart(currentHour, day_index.oldestDay() * 24, day_index.n > 0, HOURLY_SERIES_SLOTS);
       totals_started = true;
     }
     while (next_total_hour < currentHour) {
       stamp_clock.stamp = next_total_hour * SECS_PER_HOUR;
-      hourly_totals.recordData(&stamp_clock, (float)tag_log.hourTotal(next_total_hour));
+      hourly_totals.recordData(&stamp_clock, (float)hourTotalFor(next_total_hour));
       next_total_hour++;
     }
   }
 
 protected:
   sensor_node::BleSettings ble_settings;
-  sensor_node::TagLog<TAG_LOG_CAP> tag_log;
+  sensor_node::DayIndex day_index;
+  sensor_node::TagLog<sensor_node::DAY_CAP> day_log;      // current UTC day
+  sensor_node::TagLog<sensor_node::DAY_CAP> scratch_log;  // one past day, loaded on demand
+  uint32_t current_day = 0;
+  bool day_started = false;
+  uint32_t scratch_day = 0;
+  bool scratch_valid = false;
   bool tags_dirty = false;
   unsigned long last_tag_save_ms = 0;
   float hourly_data[HOURLY_SERIES_SLOTS];
@@ -168,10 +269,10 @@ protected:
       return handled;
     }
     if (strcmp(command, "tags") == 0) {
-      snprintf(reply, 80, "tags n=%u cap=%u evicted_days=%lu evicted=%lu oldest_day=%lu",
-               (unsigned)tag_log.size(), (unsigned)tag_log.capacity(),
-               (unsigned long)tag_log.evictedDays(), (unsigned long)tag_log.evictedEntries(),
-               (unsigned long)tag_log.oldestDay());
+      snprintf(reply, 80, "tags day=%lu n=%u days=%u/%u evicted_days=%lu oldest_day=%lu",
+               (unsigned long)current_day, (unsigned)day_log.size(),
+               (unsigned)day_index.n, (unsigned)sensor_node::RETAINED_DAYS,
+               (unsigned long)day_index.evictedDays, (unsigned long)day_index.oldestDay());
       return true;
     }
     return false;
@@ -348,6 +449,7 @@ void loop() {
   }
 
   board.loop();   // let the board feed its watchdog, run periodic housekeeping
+  the_mesh.syncDay();
   the_mesh.persistTagsIfDue(millis());
   the_mesh.tickHourlyTotals();
   scannerTick(millis());
