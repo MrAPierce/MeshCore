@@ -1,0 +1,57 @@
+#pragma once
+
+#include <bluefruit.h>
+#include "BleSettings.h"
+#include "TagScanner.h"
+
+namespace sensor_node {
+
+static TagReportFn nrf_report_fn = nullptr;
+static bool nrf_scanner_on = false;
+static uint16_t nrf_interval_ms = 0;
+static uint16_t nrf_duration_ms = 0;
+static unsigned long nrf_next_check_ms = 0;
+
+// Reports are queued from the SoftDevice and delivered in loop() context.
+// The library does not resume scanning after a delivered report, so resume here
+// unless the scanner was stopped while the report was queued.
+static void nrfOnScanReport(ble_gap_evt_adv_report_t* report) {
+  if (!nrf_scanner_on) return;
+  if (isTagAdvert(report->data.p_data, report->data.len)) {
+    nrf_report_fn(report->peer_addr.addr);
+  }
+  Bluefruit.Scanner.resume();
+}
+
+static void scannerBegin(TagReportFn fn) {
+  nrf_report_fn = fn;
+  Bluefruit.autoConnLed(false);  // the scanner would otherwise blink the connection LED
+  if (!Bluefruit.begin(0, 1)) {
+    Serial.println("BLE scanner: SoftDevice init failed");
+    return;
+  }
+  Bluefruit.Scanner.setRxCallback(nrfOnScanReport);
+}
+
+// Runs once a second: scan only inside the daylight window, and restart when
+// the interval or duration changes. Passive scanning is the library default.
+static void scannerTick(unsigned long nowMs, const BleSettings& s, uint32_t nowUnix) {
+  if ((long)(nowMs - nrf_next_check_ms) < 0) return;
+  nrf_next_check_ms = nowMs + 1000;
+
+  bool want = inScanWindow(s, nowUnix);
+  bool changed = s.intervalMs != nrf_interval_ms || s.durationMs != nrf_duration_ms;
+
+  if (nrf_scanner_on && (!want || changed)) {
+    Bluefruit.Scanner.stop();
+    nrf_scanner_on = false;
+  }
+  if (want && !nrf_scanner_on) {
+    Bluefruit.Scanner.setIntervalMS(s.intervalMs, s.durationMs);
+    nrf_interval_ms = s.intervalMs;
+    nrf_duration_ms = s.durationMs;
+    nrf_scanner_on = Bluefruit.Scanner.start(0);
+  }
+}
+
+}  // namespace sensor_node

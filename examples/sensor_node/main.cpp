@@ -2,7 +2,7 @@
 #include "TagLog.h"
 #include "DayStore.h"
 #include "BleSettings.h"
-#include "TagScanner.h"
+#include "BleScanner.h"
 
 #ifdef DISPLAY_CLASS
   #include "../simple_sensor/UITask.h"
@@ -284,59 +284,10 @@ SimpleMeshTables tables;
 
 SensorNodeMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
 
-#if defined(NRF52_PLATFORM)
-#include <bluefruit.h>
-
-static bool scanner_on = false;
-static uint16_t scanner_interval_ms = 0;
-static uint16_t scanner_duration_ms = 0;
-static unsigned long next_scan_check_ms = 0;
-
-// Reports are queued from the SoftDevice and delivered in loop() context.
-// The library does not resume scanning after a delivered report, so resume here
-// unless the scanner was stopped while the report was queued.
-static void onScanReport(ble_gap_evt_adv_report_t* report) {
-  if (!scanner_on) return;
-  if (sensor_node::isTagAdvert(report->data.p_data, report->data.len)) {
-    the_mesh.onTagAdvert(report->peer_addr.addr);
-  }
-  Bluefruit.Scanner.resume();
+// Called by the BLE scanner for each matching advert.
+static void onTagMac(const uint8_t mac[6]) {
+  the_mesh.onTagAdvert(mac);
 }
-
-static void scannerBegin() {
-  Bluefruit.autoConnLed(false);  // the scanner would otherwise blink the connection LED
-  if (!Bluefruit.begin(0, 1)) {
-    Serial.println("BLE scanner: SoftDevice init failed");
-    return;
-  }
-  Bluefruit.Scanner.setRxCallback(onScanReport);
-}
-
-// Runs once a second: scan only inside the daylight window, and restart when
-// the interval or duration changes. Passive scanning is the library default.
-static void scannerTick(unsigned long nowMs) {
-  if ((long)(nowMs - next_scan_check_ms) < 0) return;
-  next_scan_check_ms = nowMs + 1000;
-
-  const sensor_node::BleSettings& s = the_mesh.bleSettings();
-  bool want = sensor_node::inScanWindow(s, rtc_clock.getCurrentTime());
-  bool changed = s.intervalMs != scanner_interval_ms || s.durationMs != scanner_duration_ms;
-
-  if (scanner_on && (!want || changed)) {
-    Bluefruit.Scanner.stop();
-    scanner_on = false;
-  }
-  if (want && !scanner_on) {
-    Bluefruit.Scanner.setIntervalMS(s.intervalMs, s.durationMs);
-    scanner_interval_ms = s.intervalMs;
-    scanner_duration_ms = s.durationMs;
-    scanner_on = Bluefruit.Scanner.start(0);
-  }
-}
-#else
-static void scannerBegin() {}
-static void scannerTick(unsigned long) {}
-#endif
 
 void halt() {
   while (1) ;
@@ -403,7 +354,7 @@ void setup() {
 
   the_mesh.loadNodeState();
   the_mesh.begin(fs);
-  scannerBegin();
+  sensor_node::scannerBegin(onTagMac);
 
 #ifdef DISPLAY_CLASS
   ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION);
@@ -452,7 +403,7 @@ void loop() {
   the_mesh.syncDay();
   the_mesh.persistTagsIfDue(millis());
   the_mesh.tickHourlyTotals();
-  scannerTick(millis());
+  sensor_node::scannerTick(millis(), the_mesh.bleSettings(), rtc_clock.getCurrentTime());
 
   the_mesh.loop();
   sensors.loop();
