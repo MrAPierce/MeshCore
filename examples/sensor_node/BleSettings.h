@@ -71,6 +71,13 @@ inline bool inScanWindow(const BleSettings& s, uint32_t unixTime) {
   return hour >= s.startHour && hour < s.endHour;
 }
 
+// Why the scanner is, or is not, listening. Short words for the one-line status reply.
+inline const char* scanReason(const BleSettings& s, bool scannerOn, uint32_t unixTime) {
+  if (!s.enabled) return "disabled";
+  if (!inScanWindow(s, unixTime)) return "window";
+  return scannerOn ? "scanning" : "stopped";
+}
+
 // Parses one integer token in [lo, hi]. Returns false on any other input.
 inline bool parseBleInt(const char* text, long lo, long hi, long& out) {
   char* end = NULL;

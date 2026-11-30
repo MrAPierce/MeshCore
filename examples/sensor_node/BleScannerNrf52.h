@@ -11,16 +11,26 @@ static bool nrf_scanner_on = false;
 static uint16_t nrf_interval_ms = 0;
 static uint16_t nrf_duration_ms = 0;
 static unsigned long nrf_next_check_ms = 0;
+static ScanCounters nrf_counts;
 
 // Reports are queued from the SoftDevice and delivered in loop() context.
 // The library does not resume scanning after a delivered report, so resume here
 // unless the scanner was stopped while the report was queued.
 static void nrfOnScanReport(ble_gap_evt_adv_report_t* report) {
   if (!nrf_scanner_on) return;
+  nrf_counts.seen++;
   if (isTagAdvert(report->data.p_data, report->data.len)) {
+    nrf_counts.matched++;
     nrf_report_fn(report->peer_addr.addr);
   }
   Bluefruit.Scanner.resume();
+}
+
+static ScanStatus scannerStatus() {
+  ScanStatus st;
+  st.on = nrf_scanner_on;
+  st.counts = nrf_counts;
+  return st;
 }
 
 static void scannerBegin(TagReportFn fn) {

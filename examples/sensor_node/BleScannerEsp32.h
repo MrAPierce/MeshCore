@@ -23,30 +23,48 @@ static uint8_t esp_queue[ESP_QUEUE_LEN][6];
 static uint8_t esp_q_head = 0;  // next write slot
 static uint8_t esp_q_tail = 0;  // next read slot
 static portMUX_TYPE esp_queue_mux = portMUX_INITIALIZER_UNLOCKED;
+static ScanCounters esp_counts;  // guarded by esp_queue_mux
 
 class EspTagAdvertCallbacks : public BLEAdvertisedDeviceCallbacks {
 public:
   void onResult(BLEAdvertisedDevice dev) override {
-    if (!isTagAdvert(dev.getPayload(), dev.getPayloadLength())) return;
+    bool tag = isTagAdvert(dev.getPayload(), dev.getPayloadLength());
 
     // Bluedroid stores the address MSB-first, the nRF52 path is LSB-first. Reverse it
     // so the same advertiser produces the same MAC on both platforms.
-    BLEAddress addr = dev.getAddress();
-    const uint8_t* native = *addr.getNative();
-    uint8_t mac[6];
-    for (int i = 0; i < 6; i++) mac[i] = native[5 - i];
+    uint8_t mac[6] = {0};
+    if (tag) {
+      BLEAddress addr = dev.getAddress();
+      const uint8_t* native = *addr.getNative();
+      for (int i = 0; i < 6; i++) mac[i] = native[5 - i];
+    }
 
     portENTER_CRITICAL(&esp_queue_mux);
-    uint8_t next = (esp_q_head + 1) % ESP_QUEUE_LEN;
-    if (next != esp_q_tail) {  // queue full: drop the newest advert
-      memcpy(esp_queue[esp_q_head], mac, 6);
-      esp_q_head = next;
+    esp_counts.seen++;
+    if (tag) {
+      esp_counts.matched++;
+      uint8_t next = (esp_q_head + 1) % ESP_QUEUE_LEN;
+      if (next != esp_q_tail) {  // queue full: drop the newest advert
+        memcpy(esp_queue[esp_q_head], mac, 6);
+        esp_q_head = next;
+      } else {
+        esp_counts.dropped++;
+      }
     }
     portEXIT_CRITICAL(&esp_queue_mux);
   }
 };
 
 static EspTagAdvertCallbacks esp_callbacks;
+
+static ScanStatus scannerStatus() {
+  ScanStatus st;
+  st.on = esp_scanner_on;
+  portENTER_CRITICAL(&esp_queue_mux);
+  st.counts = esp_counts;
+  portEXIT_CRITICAL(&esp_queue_mux);
+  return st;
+}
 
 static void espDrainQueue() {
   for (;;) {

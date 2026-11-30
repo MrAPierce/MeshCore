@@ -102,6 +102,20 @@ TEST(BleWindow, UsesLocalHoursWithOffset) {
     EXPECT_FALSE(inScanWindow(s, 1717243200UL));
 }
 
+TEST(BleWindow, ScanReasonExplainsScannerState) {
+    BleSettings s;
+    s.startHour = 6;
+    s.endHour = 18;
+    s.tzHours = 0;
+    const uint32_t noon = 1717243200UL;   // 2024-06-01 12:00 UTC
+    const uint32_t night = 1717200000UL + 18 * 3600UL;  // 2024-06-01 18:00 UTC, window ends
+    EXPECT_STREQ("scanning", scanReason(s, true, noon));
+    EXPECT_STREQ("stopped", scanReason(s, false, noon));
+    EXPECT_STREQ("window", scanReason(s, false, night));
+    s.enabled = false;
+    EXPECT_STREQ("disabled", scanReason(s, false, noon));
+}
+
 TEST(BleCommand, SetsValidHoursAndRejectsBadOnes) {
     BleSettings s;
     char reply[64];

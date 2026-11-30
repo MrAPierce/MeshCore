@@ -275,6 +275,16 @@ protected:
                (unsigned long)day_index.evictedDays, (unsigned long)day_index.oldestDay());
       return true;
     }
+    if (strcmp(command, "sensor status") == 0) {
+      sensor_node::ScanStatus st = sensor_node::scannerStatus();
+      const char* why = sensor_node::scanReason(ble_settings, st.on, getRTCClock()->getCurrentTime());
+      snprintf(reply, 80, "sensor scan=%s why=%s seen=%lu match=%lu drop=%lu tags=%u up=%lus",
+               st.on ? "on" : "off", why,
+               (unsigned long)st.counts.seen, (unsigned long)st.counts.matched,
+               (unsigned long)st.counts.dropped, (unsigned)day_log.size(),
+               (unsigned long)(millis() / 1000));
+      return true;
+    }
     return false;
   }
 };
