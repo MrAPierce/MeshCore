@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <vector>
-#include "../../examples/sensor_node/TagRing.h"
+#include "../../examples/sensor_node/TagRecord.h"
+#include "../../examples/sensor_node/FlashLog.h"
 #include "../../examples/sensor_node/BleSettings.h"
 #include "../../examples/sensor_node/TagScanner.h"
 
@@ -9,32 +10,74 @@ using namespace sensor_node;
 // 2024-06-01 10:00:00 UTC, comfortably above the clock floor.
 static const uint32_t T0 = 1717236000UL;
 
-// In-memory slot store. Slot s occupies bytes [s*TAG_RECORD_BYTES, (s+1)*TAG_RECORD_BYTES).
-struct MemIo {
+// RAM flash that behaves like the real parts: erased bytes read 0xFF, programming only clears bits,
+// and a 4-byte word may be programmed once between erases (the nRF52840 allows two).
+struct SimFlash {
     std::vector<uint8_t> data;
-    bool failWrites = false;
-    explicit MemIo(uint32_t slots) : data(slots * TAG_RECORD_BYTES, 0) {}
-    bool readSlot(uint32_t slot, uint8_t* out) {
-        memcpy(out, &data[slot * TAG_RECORD_BYTES], TAG_RECORD_BYTES);
+    std::vector<uint8_t> wordWrites;
+    std::vector<int> erasesPerPage;
+    uint32_t pages;
+    int eraseCount = 0;
+    int failErasesLeft = 0;      // the next n erases fail and change nothing
+    int failProgramsLeft = 0;    // the next n programs fail and change nothing
+    int tearNextProgramAt = -1;  // the next program writes only this many bytes, then fails
+
+    explicit SimFlash(uint32_t n)
+        : data(n * LOG_PAGE_BYTES, 0xFF), wordWrites(n * LOG_PAGE_BYTES / 4, 0), erasesPerPage(n, 0), pages(n) {}
+
+    uint32_t pageCount() const { return pages; }
+    bool read(uint32_t page, uint32_t offset, uint8_t* out, uint32_t len) const {
+        if (page >= pages || offset + len > LOG_PAGE_BYTES) return false;
+        memcpy(out, &data[page * LOG_PAGE_BYTES + offset], len);
         return true;
     }
-    bool writeSlot(uint32_t slot, const uint8_t* in) {
-        if (failWrites) return false;
-        memcpy(&data[slot * TAG_RECORD_BYTES], in, TAG_RECORD_BYTES);
+    bool program(uint32_t page, uint32_t offset, const uint8_t* in, uint32_t len) {
+        EXPECT_LT(page, pages);
+        EXPECT_EQ(0u, offset % 4);
+        EXPECT_EQ(0u, len % 4);
+        EXPECT_LE(offset + len, LOG_PAGE_BYTES);
+        if (failProgramsLeft > 0) {
+            failProgramsLeft--;
+            return false;
+        }
+        uint32_t n = len;
+        bool torn = false;
+        if (tearNextProgramAt >= 0) {
+            n = (uint32_t)tearNextProgramAt;
+            tearNextProgramAt = -1;
+            torn = true;
+        }
+        for (uint32_t i = 0; i < n; i++) data[page * LOG_PAGE_BYTES + offset + i] &= in[i];
+        for (uint32_t w = offset / 4; w < (offset + n + 3) / 4; w++) {
+            EXPECT_LE(++wordWrites[page * (LOG_PAGE_BYTES / 4) + w], 1) << "word programmed twice without an erase";
+        }
+        return !torn;
+    }
+    bool erase(uint32_t page) {
+        if (failErasesLeft > 0) {
+            failErasesLeft--;
+            return false;
+        }
+        memset(&data[page * LOG_PAGE_BYTES], 0xFF, LOG_PAGE_BYTES);
+        memset(&wordWrites[page * (LOG_PAGE_BYTES / 4)], 0, LOG_PAGE_BYTES / 4);
+        eraseCount++;
+        erasesPerPage[page]++;
         return true;
     }
 };
+
+typedef FlashLog<SimFlash> Log;
 
 static void fillContent(uint8_t content[TAG_CONTENT_BYTES], uint8_t tag) {
     for (size_t i = 0; i < TAG_CONTENT_BYTES; i++) content[i] = (uint8_t)(tag + i);
 }
 
-// Writes records at T0 + i for i in [0, n), each tagged with its index in the first content byte.
-static void writeSeries(TagRing<MemIo>& ring, uint32_t n) {
+// Writes records at T0 + i for i in [first, first + n), each tagged with i in the first content byte.
+static void writeSeries(Log& log, uint32_t n, uint32_t first = 0) {
     uint8_t c[TAG_CONTENT_BYTES];
-    for (uint32_t i = 0; i < n; i++) {
+    for (uint32_t i = first; i < first + n; i++) {
         fillContent(c, (uint8_t)i);
-        ASSERT_TRUE(ring.recordAdvert(T0 + i, c));
+        ASSERT_TRUE(log.recordAdvert(T0 + i, c)) << "record " << i;
     }
 }
 
@@ -52,52 +95,97 @@ TEST(HourlySeries, ClampsStartToSeriesWindow) {
     EXPECT_EQ(829u, hourlySeriesStart(1164, true, 100, 336));
 }
 
-TEST(TagRing, RejectsRecordsBelowClockFloorAndZeroCapacity) {
-    MemIo io(4);
-    TagRing<MemIo> ring(io);
+TEST(FlashLog, StartsEmptyAndRejectsUntrustedClock) {
+    SimFlash f(4);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    EXPECT_EQ(0u, log.count());
+    EXPECT_EQ(4 * LOG_SLOTS_PER_PAGE, log.capacity());
     uint8_t c[TAG_CONTENT_BYTES] = {0};
-    ring.setIndex(TagRingIndex{4, 0, 0, 0});
-    EXPECT_FALSE(ring.recordAdvert(CLOCK_FLOOR_UNIX - 1, c));
-    EXPECT_EQ(0u, ring.index().count);
+    EXPECT_FALSE(log.recordAdvert(CLOCK_FLOOR_UNIX - 1, c));
+    EXPECT_EQ(0u, log.count());
+    EXPECT_EQ(0, f.eraseCount);   // blank flash needs no erase
 
-    TagRing<MemIo> unsized(io);
-    EXPECT_FALSE(unsized.recordAdvert(T0, c));
+    SimFlash tiny(1);
+    Log small(tiny);
+    EXPECT_FALSE(small.begin());  // one page cannot hold a log and be erased as it wraps
+    EXPECT_FALSE(small.recordAdvert(T0, c));
 }
 
-TEST(TagRing, FillsThenOverwritesOldestAtHead) {
-    MemIo io(3);
-    TagRing<MemIo> ring(io);
-    ring.setIndex(TagRingIndex{3, 0, 0, 0});
-    writeSeries(ring, 5);  // records 0..4; 0 and 1 are overwritten
-    EXPECT_EQ(3u, ring.index().count);
-    EXPECT_EQ(2u, ring.index().overwritten);
+TEST(FlashLog, CapsPagesSoCursorsFitInSixteenBits) {
+    SimFlash f(300);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    EXPECT_EQ(LOG_MAX_PAGES, log.pages());
+    EXPECT_EQ(TAG_LOG_MAX_RECORDS, log.capacity());
+}
+
+TEST(FlashLog, ReopenRecoversRecordsAndKeepsWriting) {
+    SimFlash f(4);
+    {
+        Log log(f);
+        ASSERT_TRUE(log.begin());
+        writeSeries(log, 600);  // two full pages and part of a third
+    }
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    EXPECT_EQ(600u, log.count());
+    EXPECT_EQ(3u, log.pagesInUse());
+    writeSeries(log, 1, 600);
+    ASSERT_EQ(601u, log.count());
+    for (uint32_t k = 0; k < log.count(); k++) {
+        TagRecord r;
+        ASSERT_TRUE(log.readRecord(k, r)) << k;
+        ASSERT_EQ(T0 + k, r.time);
+        ASSERT_EQ((uint8_t)k, r.content[0]);
+    }
+}
+
+TEST(FlashLog, DropsOldestPageWhenFull) {
+    SimFlash f(3);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    writeSeries(log, 3 * LOG_SLOTS_PER_PAGE + 10);
+    EXPECT_EQ(3u, log.pagesInUse());
+    EXPECT_EQ(1u, log.pagesEvicted());
+    EXPECT_EQ(1, f.eraseCount);  // the first three pages were blank
+    EXPECT_EQ(2 * LOG_SLOTS_PER_PAGE + 10, log.count());
 
     TagRecord oldest{}, newest{};
-    ASSERT_TRUE(ring.oldestRecord(oldest));
-    ASSERT_TRUE(ring.newestRecord(newest));
-    EXPECT_EQ(T0 + 2, oldest.time);
-    EXPECT_EQ(T0 + 4, newest.time);
-    EXPECT_EQ(2, oldest.content[0]);
+    ASSERT_TRUE(log.oldestRecord(oldest));
+    ASSERT_TRUE(log.newestRecord(newest));
+    EXPECT_EQ(T0 + LOG_SLOTS_PER_PAGE, oldest.time);
+    EXPECT_EQ(T0 + 3 * LOG_SLOTS_PER_PAGE + 9, newest.time);
+
+    Log again(f);  // a reset keeps the same view
+    ASSERT_TRUE(again.begin());
+    EXPECT_EQ(log.count(), again.count());
+    TagRecord o2{};
+    ASSERT_TRUE(again.oldestRecord(o2));
+    EXPECT_EQ(oldest.time, o2.time);
 }
 
-TEST(TagRing, FailedSlotWriteLeavesIndexUnchanged) {
-    MemIo io(3);
-    TagRing<MemIo> ring(io);
-    ring.setIndex(TagRingIndex{3, 0, 0, 0});
-    uint8_t c[TAG_CONTENT_BYTES] = {0};
-    io.failWrites = true;
-    EXPECT_FALSE(ring.recordAdvert(T0, c));
-    EXPECT_EQ(0u, ring.index().count);
-    EXPECT_EQ(0u, ring.index().head);
+TEST(FlashLog, ErasesOncePerPageAndSpreadsWearEvenly) {
+    SimFlash f(5);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    writeSeries(log, 20 * LOG_SLOTS_PER_PAGE);  // 20 pages of records through a 5-page log
+    EXPECT_EQ(15, f.eraseCount);                // one erase per page after the first five
+    int lo = 99, hi = 0;
+    for (int e : f.erasesPerPage) {
+        lo = e < lo ? e : lo;
+        hi = e > hi ? e : hi;
+    }
+    EXPECT_LE(hi - lo, 1);
 }
 
-TEST(TagRing, PagesOnlyRequestedTimeRange) {
-    MemIo io(32);
-    TagRing<MemIo> ring(io);
-    ring.setIndex(TagRingIndex{32, 0, 0, 0});
-    writeSeries(ring, 10);
+TEST(FlashLog, PagesOnlyRequestedTimeRange) {
+    SimFlash f(3);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    writeSeries(log, 10);
     uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * TAG_RECORD_BYTES];
-    size_t n = ring.readPage(T0 + 2, T0 + 5, 0, out, sizeof(out));
+    size_t n = log.readPage(T0 + 2, T0 + 5, 0, out, sizeof(out));
     ASSERT_EQ(PAGE_HEADER + 3 * TAG_RECORD_BYTES, n);
     EXPECT_EQ(3, out[3]);
     EXPECT_EQ(0, out[2] & 1);               // no more: range ended
@@ -105,75 +193,133 @@ TEST(TagRing, PagesOnlyRequestedTimeRange) {
     EXPECT_EQ(T0 + 4, wire::get32(out + PAGE_HEADER + 2 * TAG_RECORD_BYTES));
 }
 
-TEST(TagRing, PagesThroughWrappedRingWithCursor) {
-    // 29 writes into 24 slots: the ring holds records 5..28, with head wrapped to slot 5.
-    MemIo io(24);
-    TagRing<MemIo> ring(io);
-    ring.setIndex(TagRingIndex{24, 0, 0, 0});
-    writeSeries(ring, 29);
-    EXPECT_EQ(5u, ring.index().overwritten);
+TEST(FlashLog, PagesThroughSeveralFlashPagesWithCursor) {
+    SimFlash f(3);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    writeSeries(log, 600);
     uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * TAG_RECORD_BYTES];
-    uint32_t cursor = 0;
-    int pages = 0, total = 0;
+    uint32_t cursor = 0, total = 0, calls = 0, expectTime = T0;
     bool more = true;
-    uint32_t firstTag = 0xFFFFFFFFu;
     while (more) {
-        size_t n = ring.readPage(0, 0xFFFFFFFFu, cursor, out, sizeof(out));
+        size_t n = log.readPage(0, 0xFFFFFFFFu, cursor, out, sizeof(out));
         ASSERT_GT(n, 0u);
-        if (firstTag == 0xFFFFFFFFu) firstTag = out[PAGE_HEADER + 4];
+        for (int i = 0; i < out[3]; i++) {
+            ASSERT_EQ(expectTime++, wire::get32(out + PAGE_HEADER + i * TAG_RECORD_BYTES));
+        }
         total += out[3];
         cursor = wire::get16(out);
         more = out[2] & 1;
-        pages++;
+        calls++;
     }
-    EXPECT_EQ(24, total);
-    EXPECT_EQ(3, pages);  // 10 + 10 + 4
-    EXPECT_EQ(5u, firstTag);  // oldest surviving record is the 6th written
+    EXPECT_EQ(600u, total);
+    EXPECT_EQ(60u, calls);  // 10 records per reply
 }
 
-TEST(TagRing, CountsRangeAcrossWrap) {
-    MemIo io(20);
-    TagRing<MemIo> ring(io);
-    ring.setIndex(TagRingIndex{20, 0, 0, 0});
-    writeSeries(ring, 25);
+TEST(FlashLog, CountsRangeAcrossPageBoundariesAndAfterEviction) {
+    SimFlash f(3);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    writeSeries(log, 3 * LOG_SLOTS_PER_PAGE + 20);  // page 0 is dropped
     uint32_t n = 0;
-    ASSERT_TRUE(ring.countRange(T0 + 10, T0 + 20, n));
-    EXPECT_EQ(10u, n);
-    ASSERT_TRUE(ring.countRange(0, 0xFFFFFFFFu, n));
-    EXPECT_EQ(20u, n);
-    ASSERT_TRUE(ring.countRange(T0, T0 + 10, n));  // overwritten records 0..4 are gone
-    EXPECT_EQ(5u, n);
+    ASSERT_TRUE(log.countRange(T0 + 250, T0 + 520, n));  // spans the boundary between two flash pages
+    EXPECT_EQ(265u, n);   // T0 + 255 .. T0 + 519: earlier records were dropped with the oldest page
+    ASSERT_TRUE(log.countRange(0, 0xFFFFFFFFu, n));
+    EXPECT_EQ(log.count(), n);
 }
 
-TEST(TagRing, EncodePageRejectsSmallBuffer) {
+TEST(FlashLog, SkipsTornSlotAndKeepsGoingAfterReset) {
+    SimFlash f(3);
+    {
+        Log log(f);
+        ASSERT_TRUE(log.begin());
+        writeSeries(log, 5);
+        uint8_t c[TAG_CONTENT_BYTES] = {1};
+        f.tearNextProgramAt = 8;  // power fails halfway through a slot
+        EXPECT_FALSE(log.recordAdvert(T0 + 5, c));
+        writeSeries(log, 5, 6);   // later records still land in fresh slots
+    }
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    EXPECT_EQ(11u, log.count());  // the damaged slot keeps its place
+    TagRecord r;
+    EXPECT_FALSE(log.readRecord(5, r));
+    uint32_t n = 0;
+    // The search steps over the damaged slot. A damaged slot exactly on a boundary has no readable
+    // time, so it may be counted either side of it; away from the boundary the count is exact.
+    ASSERT_TRUE(log.countRange(T0 + 7, T0 + 11, n));
+    EXPECT_EQ(4u, n);
+
+    uint8_t out[PAGE_HEADER + TAG_PAGE_RECORDS * TAG_RECORD_BYTES];
+    ASSERT_GT(log.readPage(0, 0xFFFFFFFFu, 0, out, sizeof(out)), 0u);
+    EXPECT_EQ(10, out[3]);  // ten good records
+}
+
+TEST(FlashLog, RecoversWhenHeaderWriteFailsAfterErase) {
+    SimFlash f(2);
+    {
+        Log log(f);
+        ASSERT_TRUE(log.begin());
+        writeSeries(log, 2 * LOG_SLOTS_PER_PAGE);  // both pages full
+        uint8_t c[TAG_CONTENT_BYTES] = {0};
+        f.failProgramsLeft = 1;                    // the new page is erased, then its header write fails
+        EXPECT_FALSE(log.recordAdvert(T0 + 600, c));
+        EXPECT_EQ(1u, log.writeFailures());
+        EXPECT_EQ(1, f.eraseCount);
+    }
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    EXPECT_EQ(LOG_SLOTS_PER_PAGE, log.count());  // the oldest page is gone, the newer one remains
+    writeSeries(log, 1, 600);
+    EXPECT_EQ(1, f.eraseCount);                  // the blank page is reused without another erase
+    EXPECT_EQ(LOG_SLOTS_PER_PAGE + 1, log.count());
+}
+
+TEST(FlashLog, ErasesPagesLeftWithoutAValidHeader) {
+    SimFlash f(3);
+    memset(&f.data[1 * LOG_PAGE_BYTES], 0xA5, LOG_PAGE_BYTES);  // junk from an old firmware
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    EXPECT_EQ(0u, log.count());
+    writeSeries(log, LOG_SLOTS_PER_PAGE + 3);
+    EXPECT_EQ(1, f.eraseCount);
+    EXPECT_EQ(LOG_SLOTS_PER_PAGE + 3, log.count());
+}
+
+TEST(FlashLog, FailedEraseCanBeRetriedWithoutDroppingTwoPages) {
+    SimFlash f(2);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    writeSeries(log, 2 * LOG_SLOTS_PER_PAGE);
+    uint8_t c[TAG_CONTENT_BYTES] = {0};
+    f.failErasesLeft = 1;
+    EXPECT_FALSE(log.recordAdvert(T0 + 600, c));
+    ASSERT_TRUE(log.recordAdvert(T0 + 600, c));
+    EXPECT_EQ(1u, log.pagesEvicted());
+    EXPECT_EQ(LOG_SLOTS_PER_PAGE + 1, log.count());
+}
+
+TEST(FlashLog, EraseAllStartsAnEmptyLog) {
+    SimFlash f(3);
+    Log log(f);
+    ASSERT_TRUE(log.begin());
+    writeSeries(log, 300);
+    ASSERT_TRUE(log.eraseAll());
+    EXPECT_EQ(0u, log.count());
+    Log again(f);
+    ASSERT_TRUE(again.begin());
+    EXPECT_EQ(0u, again.count());
+    writeSeries(again, 3);
+    EXPECT_EQ(3u, again.count());
+}
+
+TEST(PageEncoding, EncodePageRejectsSmallBuffer) {
     TagRecord page[2] = {{T0, {1}}, {T0 + 1, {2}}};
     uint8_t out[PAGE_HEADER + 2 * TAG_RECORD_BYTES];
     EXPECT_EQ(sizeof(out), encodePage(page, 2, 7, false, out, sizeof(out)));
     EXPECT_EQ(7, wire::get16(out));
     EXPECT_EQ(2, out[3]);
     EXPECT_EQ(0u, encodePage(page, 2, 7, false, out, sizeof(out) - 1));
-}
-
-TEST(TagRingIndex, RoundTripsAndRejectsCorruptImage) {
-    TagRingIndex src{20, 7, 15, 3};
-    uint8_t img[TagRingIndex::BYTES];
-    ASSERT_EQ(TagRingIndex::BYTES, src.serialize(img, sizeof(img)));
-
-    TagRingIndex dst;
-    ASSERT_TRUE(dst.deserialize(img, sizeof(img)));
-    EXPECT_EQ(20u, dst.capacity);
-    EXPECT_EQ(7u, dst.head);
-    EXPECT_EQ(15u, dst.count);
-    EXPECT_EQ(3u, dst.overwritten);
-
-    img[0] = 'X';
-    EXPECT_FALSE(dst.deserialize(img, sizeof(img)));
-    img[0] = 'T';
-    EXPECT_FALSE(dst.deserialize(img, sizeof(img) - 1));
-    TagRingIndex badHead{20, 20, 0, 0};
-    ASSERT_EQ(TagRingIndex::BYTES, badHead.serialize(img, sizeof(img)));
-    EXPECT_FALSE(dst.deserialize(img, sizeof(img)));
-    EXPECT_EQ(7u, dst.head);
 }
 
 TEST(BleWindow, UsesLocalHoursWithOffset) {
