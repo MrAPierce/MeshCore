@@ -9,8 +9,10 @@ namespace sensor_node {
 // 2024-05-15 20:50 UTC, the same floor the clkreboot command uses.
 constexpr uint32_t CLOCK_FLOOR_UNIX = 1715770351UL;
 
-// Set B advert content, in on-air order: 4-byte advert counter (big endian, plain text), 3-byte encrypted
-// CustID, 2-byte salt, 2-byte tag. The node cannot decrypt, so it stores these bytes as they were received.
+// Set B advert content, in on-air order: 2-byte advert counter (big endian, plain text), 3-byte encrypted
+// CustID, 2-byte encrypted temperature, 2-byte salt, 2-byte tag. The final plaintext byte of the CustID
+// is the group number. The node cannot decrypt, so it stores these bytes as they were received. The
+// 11 bytes fill the 16-byte flash slot.
 constexpr size_t TAG_CONTENT_BYTES = 11;
 // Stored record: u32 Unix time (little-endian), then the content.
 constexpr size_t TAG_RECORD_BYTES = 4 + TAG_CONTENT_BYTES;
