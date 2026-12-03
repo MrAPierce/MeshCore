@@ -375,26 +375,39 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
       return 0;
     }
   } else {
-    if (strcmp((char *) data, _prefs.password) != 0) {  // check for valid admin password
+    if (strcmp((char *) data, _prefs.password) == 0) {  // valid admin password
+      client = acl.putClient(sender, PERM_RECV_ALERTS_HI | PERM_RECV_ALERTS_LO);
+      if (sender_timestamp <= client->last_timestamp) {
+        MESH_DEBUG_PRINTLN("Possible login replay attack!");
+        return 0;
+      }
+      MESH_DEBUG_PRINTLN("Admin login success!");
+      client->last_timestamp = sender_timestamp;
+      client->last_activity = getRTCClock()->getCurrentTime();
+      client->permissions |= PERM_ACL_ADMIN;
+      memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
+      dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+    } else if (_prefs.guest_password[0] != 0 &&
+               strcmp((char *) data, _prefs.guest_password) == 0) {  // read-only guest password
+      client = acl.putClient(sender, PERM_ACL_READ_ONLY);
+      if (sender_timestamp <= client->last_timestamp) {
+        MESH_DEBUG_PRINTLN("Possible login replay attack!");
+        return 0;
+      }
+      MESH_DEBUG_PRINTLN("Guest login success!");
+      client->last_timestamp = sender_timestamp;
+      client->last_activity = getRTCClock()->getCurrentTime();
+      if ((client->permissions & PERM_ACL_ROLE_MASK) < PERM_ACL_READ_ONLY) {
+        client->permissions = PERM_ACL_READ_ONLY;
+      }
+      memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
+      dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+    } else {
     #if MESH_DEBUG
       MESH_DEBUG_PRINTLN("Invalid password: %s", &data[0]);
     #endif
       return 0;
     }
-
-    client = acl.putClient(sender, PERM_RECV_ALERTS_HI | PERM_RECV_ALERTS_LO);  // add to contacts (if not already known)
-    if (sender_timestamp <= client->last_timestamp) {
-      MESH_DEBUG_PRINTLN("Possible login replay attack!");
-      return 0;  // FATAL: client table is full -OR- replay attack
-    }
-
-    MESH_DEBUG_PRINTLN("Login success!");
-    client->last_timestamp = sender_timestamp;
-    client->last_activity = getRTCClock()->getCurrentTime();
-    client->permissions |= PERM_ACL_ADMIN;
-    memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
-
-    dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
   }
 
   if (is_flood) {
