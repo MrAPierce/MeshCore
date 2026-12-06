@@ -1,13 +1,13 @@
 #pragma once
 
 // Raw flash backend for FlashLog on the ESP32, using a data partition labelled "taglog"
-// (custom subtype 0x40, defined in boards/sensor_node_8mb.csv). Without that partition the log
+// (custom subtype 0x40, defined in boards/track_repeater_8mb.csv). Without that partition the log
 // is simply unavailable, and the node still scans and answers other requests.
 
 #include <esp_partition.h>
 #include "FlashLog.h"
 
-namespace sensor_node {
+namespace track_repeater {
 
 class EspFlash {
 public:
@@ -37,4 +37,4 @@ private:
   const esp_partition_t* _part = NULL;
 };
 
-}  // namespace sensor_node
+}  // namespace track_repeater

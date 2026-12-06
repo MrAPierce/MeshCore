@@ -7,7 +7,7 @@
 #include "BleSettings.h"
 #include "TagScanner.h"
 
-namespace sensor_node {
+namespace track_repeater {
 
 static TagReportFn esp_report_fn = nullptr;
 static BLEScan* esp_scan = nullptr;
@@ -106,4 +106,4 @@ static void scannerTick(unsigned long nowMs, const BleSettings& s, uint32_t nowU
   }
 }
 
-}  // namespace sensor_node
+}  // namespace track_repeater

@@ -7,18 +7,18 @@
 
 #if defined(NRF52_PLATFORM)
 #include "FlashNrf52.h"
-namespace sensor_node {
+namespace track_repeater {
 struct TagFlash : public NrfFlash {
   bool open() { return true; }
 };
-}  // namespace sensor_node
+}  // namespace track_repeater
 #elif defined(ESP32)
 #include "FlashEsp32.h"
-namespace sensor_node {
+namespace track_repeater {
 struct TagFlash : public EspFlash {};
-}  // namespace sensor_node
+}  // namespace track_repeater
 #else
-namespace sensor_node {
+namespace track_repeater {
 struct TagFlash {
   bool open() { return false; }
   uint32_t pageCount() const { return 0; }
@@ -26,5 +26,5 @@ struct TagFlash {
   bool program(uint32_t, uint32_t, const uint8_t*, uint32_t) { return false; }
   bool erase(uint32_t) { return false; }
 };
-}  // namespace sensor_node
+}  // namespace track_repeater
 #endif

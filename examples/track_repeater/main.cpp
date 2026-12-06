@@ -1,5 +1,9 @@
-#include "../simple_sensor/SensorMesh.h"
+#include <Arduino.h>   // needed for PlatformIO
+#include <Mesh.h>
+
+#include "../simple_repeater/MyMesh.h"
 #include "TagRecord.h"
+#include "TagRequest.h"
 #include "TagFlash.h"
 #include "BleSettings.h"
 #include "BleScanner.h"
@@ -14,14 +18,13 @@
 #endif
 
 #ifdef DISPLAY_CLASS
-  #include "../simple_sensor/UITask.h"
-  static UITask ui_task(display);
+  #include "../simple_repeater/UITask.h"
+  static UITask ui_task(board, display);
 #endif
 
+static_assert(track_repeater::ROLE_READ_ONLY == PERM_ACL_READ_ONLY, "tag read role must match the ACL");
+
 static const char* BLE_SETTINGS_FILE = "/ble_settings.bin";
-constexpr uint8_t REQ_TYPE_GET_TAG_PAGE = 0x07;   // SensorMesh uses 0x00-0x06 and 0x08-0x09
-constexpr int HOURLY_SERIES_SLOTS = 24 * 14;      // built-in hourly-total series, two weeks
-constexpr uint32_t SECS_PER_HOUR = 3600;
 
 // The scanner can report from another task than loop(), and erasing a page takes tens of milliseconds,
 // so every use of the tag log is guarded.
@@ -71,50 +74,32 @@ static bool writeNodeFile(FILESYSTEM* fs, const char* path, const uint8_t* buf, 
   return ok;
 }
 
-// TimeSeriesData::recordData() gates on the clock, so each hourly sample is stamped
-// with its hour start. The live clock would drift past the 3600 s gate.
-class HourStampClock : public mesh::RTCClock {
+// A MeshCore repeater that also listens for BLE tag adverts and keeps them in a flash log. Gateways
+// fetch the log with a paged request (see TagRequest.h); nothing is broadcast.
+class TrackRepeaterMesh : public MyMesh {
 public:
-  uint32_t stamp = 0;
-  uint32_t getCurrentTime() override { return stamp; }
-  void setCurrentTime(uint32_t time) override { stamp = time; }
-};
-
-class SensorNodeMesh : public SensorMesh {
-public:
-  SensorNodeMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables)
-     : SensorMesh(board, radio, ms, rng, rtc, tables), hourly_totals(hourly_data, HOURLY_SERIES_SLOTS, SECS_PER_HOUR)
+  TrackRepeaterMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables)
+     : MyMesh(board, radio, ms, rng, rtc, tables)
   {
   }
 
   // Called by the BLE scanner for each matching advert. Returns false when the advert is
   // outside the daylight window, the clock is not trusted, or the log could not be written.
-  bool onTagContent(const uint8_t content[sensor_node::TAG_CONTENT_BYTES]) {
+  bool onTagContent(const uint8_t content[track_repeater::TAG_CONTENT_BYTES]) {
     uint32_t now = getRTCClock()->getCurrentTime();
-    if (!sensor_node::inScanWindow(ble_settings, now)) return false;
+    if (!track_repeater::inScanWindow(ble_settings, now)) return false;
     LogLock lock;
     return log.recordAdvert(now, content);
   }
 
-  sensor_node::BleSettings& bleSettings() { return ble_settings; }
-
-  // Request payload (little-endian): u32 startTime, u32 endTime (Unix seconds, end exclusive), u16 cursor.
-  uint8_t handleAppRequest(uint8_t perms, uint8_t req_type, const uint8_t* payload, size_t payload_len, uint8_t* reply) override {
-    if (req_type != REQ_TYPE_GET_TAG_PAGE || (perms & PERM_ACL_ROLE_MASK) < PERM_ACL_READ_ONLY || payload_len < 10) return 0;
-    uint32_t startTime = sensor_node::wire::get32(payload);
-    uint32_t endTime = sensor_node::wire::get32(payload + 4);
-    uint32_t cursor = sensor_node::wire::get16(payload + 8);
-    LogLock lock;
-    size_t n = log.readPage(startTime, endTime, cursor, reply + 4, MAX_PACKET_PAYLOAD - 4);
-    return n == 0 ? 0 : 4 + n;
-  }
+  track_repeater::BleSettings& bleSettings() { return ble_settings; }
 
   void loadNodeState(FILESYSTEM* fs) {
     node_fs = fs;
-    uint8_t buf[sensor_node::BLE_SETTINGS_BYTES];
+    uint8_t buf[track_repeater::BLE_SETTINGS_BYTES];
     size_t len = 0;
     if (readNodeFile(fs, BLE_SETTINGS_FILE, buf, sizeof(buf), len)) {
-      if (!sensor_node::deserializeBleSettings(buf, len, ble_settings)) {
+      if (!track_repeater::deserializeBleSettings(buf, len, ble_settings)) {
         Serial.println("ble settings file invalid, using defaults");
       }
     }
@@ -137,60 +122,29 @@ public:
   }
 
   void saveBleSettings() {
-    uint8_t buf[sensor_node::BLE_SETTINGS_BYTES];
-    size_t n = sensor_node::serializeBleSettings(ble_settings, buf);
+    uint8_t buf[track_repeater::BLE_SETTINGS_BYTES];
+    size_t n = track_repeater::serializeBleSettings(ble_settings, buf);
     if (node_fs) writeNodeFile(node_fs, BLE_SETTINGS_FILE, buf, n);
   }
 
-  // Records in the log for one UTC hour. The caller holds the log lock.
-  uint32_t hourTotalFor(uint32_t hour) {
-    uint32_t n = 0;
-    return log.countRange(hour * SECS_PER_HOUR, (hour + 1) * SECS_PER_HOUR, n) ? n : 0;
-  }
-
-  // Appends one hourly total for every UTC hour that has finished since the last call.
-  // Hours with no tags record 0. The first call after boot rebuilds recent hours from the log.
-  void tickHourlyTotals() {
-    uint32_t now = getRTCClock()->getCurrentTime();
-    if (now < sensor_node::CLOCK_FLOOR_UNIX) return;
-    uint32_t currentHour = now / SECS_PER_HOUR;
-    if (!totals_started) {
-      LogLock lock;
-      sensor_node::TagRecord oldest{};
-      bool hasRecords = log.oldestRecord(oldest);
-      next_total_hour = sensor_node::hourlySeriesStart(currentHour, hasRecords, oldest.time / SECS_PER_HOUR, HOURLY_SERIES_SLOTS);
-      totals_started = true;
-    }
-    if (next_total_hour >= currentHour) return;
-    LogLock lock;
-    while (next_total_hour < currentHour) {
-      stamp_clock.stamp = next_total_hour * SECS_PER_HOUR;
-      hourly_totals.recordData(&stamp_clock, (float)hourTotalFor(next_total_hour));
-      next_total_hour++;
-    }
-  }
-
 protected:
-  sensor_node::BleSettings ble_settings;
-  sensor_node::TagFlash flash;
-  sensor_node::FlashLog<sensor_node::TagFlash> log{flash};
+  track_repeater::BleSettings ble_settings;
+  track_repeater::TagFlash flash;
+  track_repeater::FlashLog<track_repeater::TagFlash> log{flash};
   FILESYSTEM* node_fs = NULL;
-  float hourly_data[HOURLY_SERIES_SLOTS];
-  TimeSeriesData hourly_totals;
-  HourStampClock stamp_clock;
-  bool totals_started = false;
-  uint32_t next_total_hour = 0;
 
-  void onSensorDataRead() override { }
-
-  // Hourly total across all tags. Reports 0 for an hour with no tags and NAN when the range has no samples.
-  int querySeriesData(uint32_t start_secs_ago, uint32_t end_secs_ago, MinMaxAvg dest[], int max_num) override {
-    if (max_num < 1) return 0;
-    hourly_totals.calcMinMaxAvg(getRTCClock(), start_secs_ago, end_secs_ago, &dest[0], TELEM_CHANNEL_SELF, LPP_GENERIC_SENSOR);
-    return 1;
+  // A tag page request from a client with at least the read-only role. Anything else falls through
+  // to the repeater's own requests (including owner info, which shares the request code).
+  int handleAppRequest(ClientInfo* sender, uint8_t* payload, size_t payload_len, uint8_t* reply_body, size_t reply_cap) override {
+    track_repeater::TagPageRequest req;
+    if (!track_repeater::parseTagPageRequest(payload, payload_len, req)) return 0;
+    if (!track_repeater::canReadTags(sender->permissions & PERM_ACL_ROLE_MASK)) return -1;
+    LogLock lock;
+    size_t n = log.readPage(req.startTime, req.endTime, req.cursor, reply_body, reply_cap);
+    return n == 0 ? -1 : (int)n;
   }
 
-  bool handleCustomCommand(uint32_t sender_timestamp, char* command, char* reply) override {
+  bool handleAppCommand(uint32_t sender_timestamp, char* command, char* reply) override {
     if (strcmp(command, "ble") == 0 || memcmp(command, "ble ", 4) == 0) {
       const char* args = command + 3;
       while (*args == ' ') args++;
@@ -198,13 +152,13 @@ protected:
         strcpy(reply, "ERR usage: ble on|off|hours|tz|interval|duration|status");
         return true;
       }
-      bool handled = sensor_node::applyBleCommand(ble_settings, args, reply, 80);
+      bool handled = track_repeater::applyBleCommand(ble_settings, args, reply, 80);
       if (handled && strcmp(reply, "OK") == 0) saveBleSettings();
       return handled;
     }
     if (strcmp(command, "tags") == 0) {
       LogLock lock;
-      sensor_node::TagRecord oldest{}, newest{};
+      track_repeater::TagRecord oldest{}, newest{};
       bool hasOldest = log.oldestRecord(oldest);
       bool hasNewest = log.newestRecord(newest);
       snprintf(reply, 160, "tags n=%lu cap=%lu pages=%lu/%lu evicted=%lu erases=%lu fails=%lu oldest=%lu newest=%lu",
@@ -228,9 +182,9 @@ protected:
         return true;
       }
       LogLock lock;
-      sensor_node::TagRecord newest{};
+      track_repeater::TagRecord newest{};
       uint32_t t = log.newestRecord(newest) ? newest.time + 1 : getRTCClock()->getCurrentTime();
-      uint8_t c[sensor_node::TAG_CONTENT_BYTES];
+      uint8_t c[track_repeater::TAG_CONTENT_BYTES];
       long ok = 0;
       for (long i = 0; i < n; i++) {
         for (size_t b = 0; b < sizeof(c); b++) c[b] = (uint8_t)(t + b);
@@ -242,8 +196,8 @@ protected:
     }
 #endif
     if (strcmp(command, "sensor status") == 0) {
-      sensor_node::ScanStatus st = sensor_node::scannerStatus();
-      const char* why = sensor_node::scanReason(ble_settings, st.on, getRTCClock()->getCurrentTime());
+      track_repeater::ScanStatus st = track_repeater::scannerStatus();
+      const char* why = track_repeater::scanReason(ble_settings, st.on, getRTCClock()->getCurrentTime());
       LogLock lock;
       snprintf(reply, 160, "sensor fw=%s scan=%s why=%s seen=%lu match=%lu drop=%lu tags=%lu up=%lus",
                FIRMWARE_VERSION, st.on ? "on" : "off", why,
@@ -259,10 +213,10 @@ protected:
 StdRNG fast_rng;
 SimpleMeshTables tables;
 
-SensorNodeMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
+TrackRepeaterMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
 
 // Called by the BLE scanner for each matching advert.
-static void onTagReport(const uint8_t content[sensor_node::TAG_CONTENT_BYTES]) {
+static void onTagReport(const uint8_t content[track_repeater::TAG_CONTENT_BYTES]) {
   the_mesh.onTagContent(content);
 }
 
@@ -285,12 +239,16 @@ void setup() {
 #ifdef DISPLAY_CLASS
   if (display.begin()) {
     display.startFrame();
+    display.setCursor(0, 0);
     display.print("Please wait...");
     display.endFrame();
   }
 #endif
 
-  if (!radio_init()) { halt(); }
+  if (!radio_init()) {
+    MESH_DEBUG_PRINTLN("Radio init failed!");
+    halt();
+  }
 
   fast_rng.begin(radio_driver.getRngSeed());
 
@@ -321,7 +279,7 @@ void setup() {
     store.save("_main", the_mesh.self_id);
   }
 
-  Serial.print("Sensor ID: ");
+  Serial.print("Repeater ID: ");
   mesh::Utils::printHex(Serial, the_mesh.self_id.pub_key, PUB_KEY_SIZE); Serial.println();
 
   command[0] = 0;
@@ -331,7 +289,7 @@ void setup() {
   the_mesh.loadNodeState(fs);
   the_mesh.begin(fs);
   the_mesh.beginTagLog();
-  sensor_node::scannerBegin(onTagReport);
+  track_repeater::scannerBegin(onTagReport);
 
 #ifdef DISPLAY_CLASS
   ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION);
@@ -341,9 +299,12 @@ void setup() {
 #if ENABLE_ADVERT_ON_BOOT == 1
   the_mesh.sendSelfAdvertisement(16000, false);
 #endif
+
+  board.onBootComplete();
 }
 
 void loop() {
+  // Handle Serial CLI
   int len = strlen(command);
   // `command` must stay NUL-terminated within its bounds. If it ever isn't,
   // strlen() above can return >= sizeof(command) and the loop below would then
@@ -357,8 +318,9 @@ void loop() {
     if (c != '\n') {
       command[len++] = c;
       command[len] = 0;
+      Serial.print(c);
     }
-    Serial.print(c);
+    if (c == '\r') break;
   }
   if (len == sizeof(command)-1) {  // buffer full: treat as a completed line
     command[sizeof(command)-2] = '\r';  // place end-of-line marker inside the buffer
@@ -366,9 +328,11 @@ void loop() {
   }
 
   if (len > 0 && command[len - 1] == '\r') {  // received complete line
+    Serial.print('\n');
     command[len - 1] = 0;  // replace newline with C string null terminator
     char reply[160];
-    the_mesh.handleCommand(NULL, 0, command, reply);  // NOTE: there is no sender_timestamp via serial!
+    reply[0] = 0;
+    the_mesh.handleCommand(0, command, reply);  // NOTE: there is no sender_timestamp via serial!
     if (reply[0]) {
       Serial.print("  -> "); Serial.println(reply);
     }
@@ -377,8 +341,7 @@ void loop() {
   }
 
   board.loop();   // let the board feed its watchdog, run periodic housekeeping
-  the_mesh.tickHourlyTotals();
-  sensor_node::scannerTick(millis(), the_mesh.bleSettings(), rtc_clock.getCurrentTime());
+  track_repeater::scannerTick(millis(), the_mesh.bleSettings(), rtc_clock.getCurrentTime());
 
   the_mesh.loop();
   sensors.loop();
@@ -386,7 +349,9 @@ void loop() {
   ui_task.loop();
 #endif
   rtc_clock.tick();
+
 #ifdef HAS_EXTERNAL_WATCHDOG
   external_watchdog.loop();
 #endif
+  // Power saving is not supported here: sleeping would stop the BLE scanner.
 }

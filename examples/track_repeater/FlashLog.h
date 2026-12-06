@@ -2,7 +2,7 @@
 
 #include "TagRecord.h"
 
-namespace sensor_node {
+namespace track_repeater {
 
 // The log lives in whole erase pages of raw flash. Page layout, little-endian:
 //   16-byte header: "TGL1", u32 sequence, u32 ~sequence, u32 0
@@ -309,4 +309,4 @@ private:
   uint32_t _writeFailures = 0;
 };
 
-}  // namespace sensor_node
+}  // namespace track_repeater

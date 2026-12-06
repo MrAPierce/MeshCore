@@ -4,7 +4,7 @@
 #include "BleSettings.h"
 #include "TagScanner.h"
 
-namespace sensor_node {
+namespace track_repeater {
 
 // Called once per matching advert with the Set B content (TAG_CONTENT_BYTES). The caller stamps the time.
 typedef void (*TagReportFn)(const uint8_t content[TAG_CONTENT_BYTES]);
@@ -26,16 +26,16 @@ struct ScanStatus {
   ScanStatus() : on(false) {}
 };
 
-}  // namespace sensor_node
+}  // namespace track_repeater
 
 #if defined(NRF52_PLATFORM)
 #include "BleScannerNrf52.h"
 #elif defined(ESP32)
 #include "BleScannerEsp32.h"
 #else
-namespace sensor_node {
+namespace track_repeater {
 static void scannerBegin(TagReportFn) {}
 static void scannerTick(unsigned long, const BleSettings&, uint32_t) {}
 static ScanStatus scannerStatus() { return ScanStatus(); }
-}  // namespace sensor_node
+}  // namespace track_repeater
 #endif

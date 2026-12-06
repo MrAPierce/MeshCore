@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-namespace sensor_node {
+namespace track_repeater {
 
 struct BleSettings {
   bool enabled;
@@ -157,4 +157,4 @@ inline bool applyBleCommand(BleSettings& s, const char* args, char* reply, size_
   return true;
 }
 
-}  // namespace sensor_node
+}  // namespace track_repeater

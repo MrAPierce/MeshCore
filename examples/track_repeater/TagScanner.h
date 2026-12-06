@@ -5,7 +5,7 @@
 #include <string.h>
 #include "TagRecord.h"
 
-namespace sensor_node {
+namespace track_repeater {
 
 // Default in-play manufacturer ID for the tag advert. Replace once a Bluetooth SIG ID is assigned.
 constexpr uint16_t TAG_CUSTOM_COMPANY_ID = 0x0505;
@@ -31,4 +31,4 @@ inline bool tagAdvertContent(const uint8_t* adv, size_t len, uint8_t out[TAG_CON
   return false;
 }
 
-}  // namespace sensor_node
+}  // namespace track_repeater

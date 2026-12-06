@@ -1,11 +1,12 @@
 #include <gtest/gtest.h>
 #include <vector>
-#include "../../examples/sensor_node/TagRecord.h"
-#include "../../examples/sensor_node/FlashLog.h"
-#include "../../examples/sensor_node/BleSettings.h"
-#include "../../examples/sensor_node/TagScanner.h"
+#include "../../examples/track_repeater/TagRecord.h"
+#include "../../examples/track_repeater/TagRequest.h"
+#include "../../examples/track_repeater/FlashLog.h"
+#include "../../examples/track_repeater/BleSettings.h"
+#include "../../examples/track_repeater/TagScanner.h"
 
-using namespace sensor_node;
+using namespace track_repeater;
 
 // 2024-06-01 10:00:00 UTC, comfortably above the clock floor.
 static const uint32_t T0 = 1717236000UL;
@@ -79,20 +80,6 @@ static void writeSeries(Log& log, uint32_t n, uint32_t first = 0) {
         fillContent(c, (uint8_t)i);
         ASSERT_TRUE(log.recordAdvert(T0 + i, c)) << "record " << i;
     }
-}
-
-TEST(HourlySeries, StartsAtCurrentHourWhenRingIsEmpty) {
-    EXPECT_EQ(500u, hourlySeriesStart(500, false, 0, 336));
-}
-
-TEST(HourlySeries, StartsAtOldestHeldHourWithinWindow) {
-    EXPECT_EQ(480u, hourlySeriesStart(500, true, 480, 336));
-}
-
-TEST(HourlySeries, ClampsStartToSeriesWindow) {
-    // Window of 1000 hours ending at hour 1164 starts at 165; of 336 hours starts at 829.
-    EXPECT_EQ(165u, hourlySeriesStart(1164, true, 100, 1000));
-    EXPECT_EQ(829u, hourlySeriesStart(1164, true, 100, 336));
 }
 
 TEST(FlashLog, StartsEmptyAndRejectsUntrustedClock) {
@@ -320,6 +307,65 @@ TEST(PageEncoding, EncodePageRejectsSmallBuffer) {
     EXPECT_EQ(7, wire::get16(out));
     EXPECT_EQ(2, out[3]);
     EXPECT_EQ(0u, encodePage(page, 2, 7, false, out, sizeof(out) - 1));
+}
+
+TEST(TagRequest, ParsesAPageRequestLittleEndian) {
+    uint8_t req[TAG_PAGE_REQUEST_LEN];
+    req[0] = REQ_TYPE_GET_TAG_PAGE;
+    wire::put32(req + 1, 1717236000UL);
+    wire::put32(req + 5, 1717239600UL);
+    wire::put16(req + 9, 7);
+    TagPageRequest parsed{};
+    ASSERT_TRUE(parseTagPageRequest(req, sizeof(req), parsed));
+    EXPECT_EQ(1717236000UL, parsed.startTime);
+    EXPECT_EQ(1717239600UL, parsed.endTime);
+    EXPECT_EQ(7, parsed.cursor);
+}
+
+TEST(TagRequest, UsesACodeNoMeshCoreRequestUses) {
+    // MeshCore's repeater, sensor and client requests occupy 0x00-0x09, including owner info (0x07).
+    EXPECT_GT(REQ_TYPE_GET_TAG_PAGE, 0x09);
+    const uint8_t ownerInfo[12] = {0x07, 0, 0, 0, 0, 0x9A, 0x31, 0xC7, 0x52};
+    TagPageRequest parsed{};
+    EXPECT_FALSE(parseTagPageRequest(ownerInfo, sizeof(ownerInfo), parsed));
+}
+
+TEST(TagRequest, AGatewayRequestPaddedToACipherBlockIsAccepted) {
+    uint8_t req[12] = {};
+    req[0] = REQ_TYPE_GET_TAG_PAGE;
+    wire::put32(req + 1, T0);
+    wire::put32(req + 5, T0 + 86400);
+    wire::put16(req + 9, 3);
+    TagPageRequest parsed{};
+    ASSERT_TRUE(parseTagPageRequest(req, sizeof(req), parsed));
+    EXPECT_EQ(T0, parsed.startTime);
+    EXPECT_EQ(3, parsed.cursor);
+}
+
+TEST(TagRequest, RejectsTruncatedWrongTypeAndNull) {
+    uint8_t req[TAG_PAGE_REQUEST_LEN] = {REQ_TYPE_GET_TAG_PAGE};
+    TagPageRequest parsed{};
+    EXPECT_FALSE(parseTagPageRequest(req, TAG_PAGE_REQUEST_LEN - 1, parsed));
+    req[0] = 0x06;
+    EXPECT_FALSE(parseTagPageRequest(req, sizeof(req), parsed));
+    EXPECT_FALSE(parseTagPageRequest(nullptr, 0, parsed));
+}
+
+TEST(TagRequest, OnlyReadOnlyClientsAndAboveMayReadTags) {
+    EXPECT_FALSE(canReadTags(0));   // guest
+    EXPECT_TRUE(canReadTags(1));    // read-only
+    EXPECT_TRUE(canReadTags(2));    // read-write
+    EXPECT_TRUE(canReadTags(3));    // admin
+}
+
+TEST(TagRequest, AFullPageReplyFitsTheEncryptedLimit) {
+    // Worst case: header plus a full page of records, behind the 4-byte reflected timestamp.
+    TagRecord page[TAG_PAGE_RECORDS];
+    for (uint8_t i = 0; i < TAG_PAGE_RECORDS; i++) page[i] = TagRecord{T0 + i, {i}};
+    uint8_t out[184];
+    size_t n = encodePage(page, TAG_PAGE_RECORDS, 10, true, out, sizeof(out));
+    EXPECT_EQ(PAGE_HEADER + TAG_PAGE_RECORDS * TAG_RECORD_BYTES, n);
+    EXPECT_LE(4 + n, 167u);   // Mesh::createDatagram refuses more than 167 plaintext bytes
 }
 
 TEST(BleWindow, UsesLocalHoursWithOffset) {

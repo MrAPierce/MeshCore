@@ -128,6 +128,18 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   bool isLooped(const mesh::Packet* packet, const uint8_t max_counters[]);
 
 protected:
+  // Extension points for firmware built on the repeater. The defaults do nothing, so a stock repeater
+  // behaves as before.
+  // Called for every request before the built-in types. Return the number of reply body bytes written
+  // to reply_body (the timestamp prefix is added here), 0 if the request is not handled so the
+  // built-in handling runs, or -1 if it is handled and no reply should be sent.
+  virtual int handleAppRequest(ClientInfo* sender, uint8_t* payload, size_t payload_len, uint8_t* reply_body, size_t reply_cap) {
+    return 0;
+  }
+  // Called for every CLI command, from any source, before the built-in commands. Return true after
+  // writing a reply to handle it.
+  virtual bool handleAppCommand(uint32_t sender_timestamp, char* command, char* reply) { return false; }
+
   float getAirtimeBudgetFactor() const override {
     return _prefs.airtime_factor;
   }

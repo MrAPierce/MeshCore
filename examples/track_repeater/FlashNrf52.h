@@ -24,7 +24,7 @@ extern uint32_t __tag_log_end[];
 void __real_flash_nrf5x_event_cb(uint32_t event);
 }
 
-namespace sensor_node {
+namespace track_repeater {
 
 static SemaphoreHandle_t nrf_flash_sem = NULL;
 static volatile bool nrf_flash_pending = false;
@@ -89,14 +89,14 @@ private:
   uint32_t _words[LOG_SLOT_BYTES / 4];
 };
 
-}  // namespace sensor_node
+}  // namespace track_repeater
 
 // Called in place of flash_nrf5x_event_cb() by the link-time wrap.
 extern "C" void __wrap_flash_nrf5x_event_cb(uint32_t event) {
-  if (sensor_node::nrf_flash_pending) {
-    sensor_node::nrf_flash_pending = false;
-    sensor_node::nrf_flash_event = event;
-    xSemaphoreGive(sensor_node::nrf_flash_sem);
+  if (track_repeater::nrf_flash_pending) {
+    track_repeater::nrf_flash_pending = false;
+    track_repeater::nrf_flash_event = event;
+    xSemaphoreGive(track_repeater::nrf_flash_sem);
   } else {
     __real_flash_nrf5x_event_cb(event);
   }

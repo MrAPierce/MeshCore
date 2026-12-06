@@ -43,6 +43,17 @@
 
 #define FIRMWARE_VER_LEVEL       2
 
+// Permissions given to a guest-password login. REQUIRE_GUEST_PASSWORD refuses a blank guest password
+// (a blank one would otherwise let anyone in). Firmware built on the repeater can set both.
+#ifndef GUEST_LOGIN_PERMS
+  #define GUEST_LOGIN_PERMS PERM_ACL_GUEST
+#endif
+#ifdef REQUIRE_GUEST_PASSWORD
+  #define GUEST_PASSWORD_ALLOWED (_prefs.guest_password[0] != 0)
+#else
+  #define GUEST_PASSWORD_ALLOWED true
+#endif
+
 #define REQ_TYPE_GET_STATUS         0x01 // same as _GET_STATS
 #define REQ_TYPE_KEEP_ALIVE         0x02
 #define REQ_TYPE_GET_TELEMETRY_DATA 0x03
@@ -101,8 +112,8 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
     uint8_t perms;
     if (strcmp((char *)data, _prefs.password) == 0) { // check for valid admin password
       perms = PERM_ACL_ADMIN;
-    } else if (strcmp((char *)data, _prefs.guest_password) == 0) { // check guest password
-      perms = PERM_ACL_GUEST;
+    } else if (GUEST_PASSWORD_ALLOWED && strcmp((char *)data, _prefs.guest_password) == 0) { // check guest password
+      perms = GUEST_LOGIN_PERMS;
     } else {
 #if MESH_DEBUG
       MESH_DEBUG_PRINTLN("Invalid password: %s", data);
@@ -123,7 +134,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
     client->permissions |= perms;
     memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
 
-    if (perms != PERM_ACL_GUEST) {   // keep number of FS writes to a minimum
+    if (perms != GUEST_LOGIN_PERMS) {   // keep number of FS writes to a minimum
       dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
     }
   }
@@ -212,6 +223,9 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
   // uint32_t now = getRTCClock()->getCurrentTimeUnique();
   // memcpy(reply_data, &now, 4);   // response packets always prefixed with timestamp
   memcpy(reply_data, &sender_timestamp, 4); // reflect sender_timestamp back in response packet (kind of like a 'tag')
+
+  int app_len = handleAppRequest(sender, payload, payload_len, &reply_data[4], sizeof(reply_data) - 4);
+  if (app_len != 0) return app_len > 0 ? 4 + app_len : 0;
 
   if (payload[0] == REQ_TYPE_GET_STATUS) {  // guests can also access this now
     RepeaterStats stats;
@@ -1237,6 +1251,8 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     reply += 3;
     command += 3;
   }
+
+  if (handleAppCommand(sender_timestamp, command, reply)) return;
 
   // handle ACL related commands
   if (memcmp(command, "setperm ", 8) == 0) {   // format:  setperm {pubkey-hex} {permissions-int8}

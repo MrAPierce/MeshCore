@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-namespace sensor_node {
+namespace track_repeater {
 
 // 2024-05-15 20:50 UTC, the same floor the clkreboot command uses.
 constexpr uint32_t CLOCK_FLOOR_UNIX = 1715770351UL;
@@ -66,13 +66,5 @@ inline size_t encodePage(const TagRecord* page, uint8_t got, uint32_t nextCursor
   return need;
 }
 
-// First UTC hour the RAM hourly series needs at boot. With no records it starts at the current hour.
-// Otherwise it starts at the oldest held hour, but no further back than slots hours.
-inline uint32_t hourlySeriesStart(uint32_t currentHour, bool hasRecords, uint32_t oldestHour, uint32_t slots) {
-  if (!hasRecords) return currentHour;
-  uint32_t floorHour = currentHour >= slots ? currentHour - slots + 1 : 0;
-  return oldestHour > floorHour ? oldestHour : floorHour;
-}
-
-}  // namespace sensor_node
+}  // namespace track_repeater
 
