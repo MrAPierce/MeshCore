@@ -43,15 +43,11 @@
 
 #define FIRMWARE_VER_LEVEL       2
 
-// Permissions given to a guest-password login. REQUIRE_GUEST_PASSWORD refuses a blank guest password
-// (a blank one would otherwise let anyone in). Firmware built on the repeater can set both.
+// Permissions given to a login that uses a non-empty guest password. Firmware built on the repeater can
+// raise it (track_repeater uses read-only so a gateway can read tag records). A blank guest password
+// still gives plain guest access, as on a stock repeater.
 #ifndef GUEST_LOGIN_PERMS
   #define GUEST_LOGIN_PERMS PERM_ACL_GUEST
-#endif
-#ifdef REQUIRE_GUEST_PASSWORD
-  #define GUEST_PASSWORD_ALLOWED (_prefs.guest_password[0] != 0)
-#else
-  #define GUEST_PASSWORD_ALLOWED true
 #endif
 
 #define REQ_TYPE_GET_STATUS         0x01 // same as _GET_STATS
@@ -112,8 +108,8 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
     uint8_t perms;
     if (strcmp((char *)data, _prefs.password) == 0) { // check for valid admin password
       perms = PERM_ACL_ADMIN;
-    } else if (GUEST_PASSWORD_ALLOWED && strcmp((char *)data, _prefs.guest_password) == 0) { // check guest password
-      perms = GUEST_LOGIN_PERMS;
+    } else if (strcmp((char *)data, _prefs.guest_password) == 0) { // check guest password
+      perms = _prefs.guest_password[0] ? GUEST_LOGIN_PERMS : PERM_ACL_GUEST;
     } else {
 #if MESH_DEBUG
       MESH_DEBUG_PRINTLN("Invalid password: %s", data);
@@ -134,7 +130,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
     client->permissions |= perms;
     memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
 
-    if (perms != GUEST_LOGIN_PERMS) {   // keep number of FS writes to a minimum
+    if (perms != PERM_ACL_GUEST) {   // keep number of FS writes to a minimum
       dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
     }
   }
