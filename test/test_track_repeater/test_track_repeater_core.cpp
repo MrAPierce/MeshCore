@@ -351,6 +351,44 @@ TEST(TagRequest, RejectsTruncatedWrongTypeAndNull) {
     EXPECT_FALSE(parseTagPageRequest(nullptr, 0, parsed));
 }
 
+TEST(ScanWindowRequest, ParsesTheThreeFieldsAndIgnoresPadding) {
+    uint8_t req[12] = {REQ_TYPE_SET_SCAN_WINDOW, (uint8_t)(int8_t)-5, 7, 20};
+    ScanWindowRequest parsed{};
+    ASSERT_TRUE(parseScanWindowRequest(req, sizeof(req), parsed));
+    EXPECT_EQ(-5, parsed.tz);
+    EXPECT_EQ(7, parsed.startHour);
+    EXPECT_EQ(20, parsed.endHour);
+    EXPECT_FALSE(parseScanWindowRequest(req, SCAN_WINDOW_REQUEST_LEN - 1, parsed));
+    req[0] = REQ_TYPE_GET_TAG_PAGE;
+    EXPECT_FALSE(parseScanWindowRequest(req, sizeof(req), parsed));
+    EXPECT_FALSE(parseScanWindowRequest(nullptr, 0, parsed));
+}
+
+TEST(ScanWindowRequest, AppliesAValidWindowAndKeepsTheOwnersOnOffChoice) {
+    BleSettings s;
+    s.enabled = false;
+    bool changed = false;
+    ASSERT_TRUE(applyScanWindow(s, {10, 5, 21}, changed));
+    EXPECT_TRUE(changed);
+    EXPECT_EQ(10, s.tzHours);
+    EXPECT_EQ(5, s.startHour);
+    EXPECT_EQ(21, s.endHour);
+    EXPECT_FALSE(s.enabled);
+    ASSERT_TRUE(applyScanWindow(s, {10, 5, 21}, changed));
+    EXPECT_FALSE(changed);   // the same window again is not saved again
+}
+
+TEST(ScanWindowRequest, RejectsAnInvalidWindowAndChangesNothing) {
+    BleSettings s;
+    bool changed = true;
+    EXPECT_FALSE(applyScanWindow(s, {10, 21, 5}, changed));    // start after end
+    EXPECT_FALSE(applyScanWindow(s, {10, 5, 25}, changed));    // end past midnight
+    EXPECT_FALSE(applyScanWindow(s, {20, 5, 21}, changed));    // timezone out of range
+    EXPECT_EQ(0, s.tzHours);
+    EXPECT_EQ(6, s.startHour);
+    EXPECT_EQ(18, s.endHour);
+}
+
 TEST(TagRequest, OnlyReadOnlyClientsAndAboveMayReadTags) {
     EXPECT_FALSE(canReadTags(0));   // guest
     EXPECT_TRUE(canReadTags(1));    // read-only

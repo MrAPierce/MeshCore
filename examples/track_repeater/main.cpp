@@ -141,6 +141,17 @@ protected:
   // A tag page request from a client with at least the read-only role. Anything else falls through
   // to the repeater's own requests (including owner info, which shares the request code).
   int handleAppRequest(ClientInfo* sender, uint8_t* payload, size_t payload_len, uint8_t* reply_body, size_t reply_cap) override {
+    track_repeater::ScanWindowRequest window;
+    if (track_repeater::parseScanWindowRequest(payload, payload_len, window)) {
+      if (!track_repeater::canReadTags(sender->permissions & PERM_ACL_ROLE_MASK)) return -1;
+      bool changed = false;
+      if (!track_repeater::applyScanWindow(ble_settings, window, changed)) return -1;
+      if (changed) saveBleSettings();
+      reply_body[0] = (uint8_t)ble_settings.tzHours;
+      reply_body[1] = ble_settings.startHour;
+      reply_body[2] = ble_settings.endHour;
+      return 3;
+    }
     track_repeater::TagPageRequest req;
     if (!track_repeater::parseTagPageRequest(payload, payload_len, req)) return 0;
     if (!track_repeater::canReadTags(sender->permissions & PERM_ACL_ROLE_MASK)) return -1;
