@@ -17,11 +17,6 @@
   #define TAG_LOG_LOCK 1
 #endif
 
-#ifdef DISPLAY_CLASS
-  #include "../simple_repeater/UITask.h"
-  static UITask ui_task(board, display);
-#endif
-
 #ifdef ETHERNET_ENABLED
   #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
   #include <helpers/nrf52/EthernetCLI.h>
@@ -335,7 +330,7 @@ void setup() {
   track_repeater::scannerBegin(onTagReport);
 
 #ifdef DISPLAY_CLASS
-  ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION);
+  ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION, "< Repeater >");
 #endif
 
 #ifdef ETHERNET_ENABLED
