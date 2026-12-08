@@ -6,8 +6,12 @@
 
 namespace track_repeater {
 
-// 2024-05-15 20:50 UTC, the same floor the clkreboot command uses.
-constexpr uint32_t CLOCK_FLOOR_UNIX = 1715770351UL;
+// A clock earlier than this has not been set. The RAK boots at 2024-05-15 (the same date the clkreboot
+// command uses) and the ESP32 at 2026-03-01, and both then count up from there, so the floor sits above
+// both: 2026-06-01 00:00 UTC. Nothing is scanned or logged until a real time has been set.
+constexpr uint32_t CLOCK_FLOOR_UNIX = 1780272000UL;
+
+inline bool clockTrusted(uint32_t unixTime) { return unixTime >= CLOCK_FLOOR_UNIX; }
 
 // Set B advert content, in on-air order: 2-byte advert counter (big endian, plain text), 3-byte encrypted
 // CustID, 2-byte encrypted temperature, 2-byte salt, 2-byte tag. The final plaintext byte of the CustID

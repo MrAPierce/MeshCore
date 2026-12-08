@@ -8,8 +8,8 @@
 
 using namespace track_repeater;
 
-// 2024-06-01 10:00:00 UTC, comfortably above the clock floor.
-static const uint32_t T0 = 1717236000UL;
+// 2026-12-01 10:00:00 UTC, comfortably above the clock floor.
+static const uint32_t T0 = 1796119200UL;
 
 // RAM flash that behaves like the real parts: erased bytes read 0xFF, programming only clears bits,
 // and a 4-byte word may be programmed once between erases (the nRF52840 allows two).
@@ -312,13 +312,13 @@ TEST(PageEncoding, EncodePageRejectsSmallBuffer) {
 TEST(TagRequest, ParsesAPageRequestLittleEndian) {
     uint8_t req[TAG_PAGE_REQUEST_LEN];
     req[0] = REQ_TYPE_GET_TAG_PAGE;
-    wire::put32(req + 1, 1717236000UL);
-    wire::put32(req + 5, 1717239600UL);
+    wire::put32(req + 1, 1796119200UL);
+    wire::put32(req + 5, 1796122800UL);
     wire::put16(req + 9, 7);
     TagPageRequest parsed{};
     ASSERT_TRUE(parseTagPageRequest(req, sizeof(req), parsed));
-    EXPECT_EQ(1717236000UL, parsed.startTime);
-    EXPECT_EQ(1717239600UL, parsed.endTime);
+    EXPECT_EQ(1796119200UL, parsed.startTime);
+    EXPECT_EQ(1796122800UL, parsed.endTime);
     EXPECT_EQ(7, parsed.cursor);
 }
 
@@ -351,13 +351,15 @@ TEST(TagRequest, RejectsTruncatedWrongTypeAndNull) {
     EXPECT_FALSE(parseTagPageRequest(nullptr, 0, parsed));
 }
 
-TEST(ScanWindowRequest, ParsesTheThreeFieldsAndIgnoresPadding) {
-    uint8_t req[12] = {REQ_TYPE_SET_SCAN_WINDOW, (uint8_t)(int8_t)-5, 7, 20};
+TEST(ScanWindowRequest, ParsesTheFieldsAndTimeAndIgnoresPadding) {
+    uint8_t req[16] = {REQ_TYPE_SET_SCAN_WINDOW, (uint8_t)(int8_t)-5, 7, 20};
+    wire::put32(req + 4, T0);
     ScanWindowRequest parsed{};
     ASSERT_TRUE(parseScanWindowRequest(req, sizeof(req), parsed));
     EXPECT_EQ(-5, parsed.tz);
     EXPECT_EQ(7, parsed.startHour);
     EXPECT_EQ(20, parsed.endHour);
+    EXPECT_EQ(T0, parsed.unixTime);
     EXPECT_FALSE(parseScanWindowRequest(req, SCAN_WINDOW_REQUEST_LEN - 1, parsed));
     req[0] = REQ_TYPE_GET_TAG_PAGE;
     EXPECT_FALSE(parseScanWindowRequest(req, sizeof(req), parsed));
@@ -368,25 +370,70 @@ TEST(ScanWindowRequest, AppliesAValidWindowAndKeepsTheOwnersOnOffChoice) {
     BleSettings s;
     s.enabled = false;
     bool changed = false;
-    ASSERT_TRUE(applyScanWindow(s, {10, 5, 21}, changed));
+    ASSERT_TRUE(applyScanWindow(s, {10, 5, 21, 0}, changed));
     EXPECT_TRUE(changed);
     EXPECT_EQ(10, s.tzHours);
     EXPECT_EQ(5, s.startHour);
     EXPECT_EQ(21, s.endHour);
     EXPECT_FALSE(s.enabled);
-    ASSERT_TRUE(applyScanWindow(s, {10, 5, 21}, changed));
+    ASSERT_TRUE(applyScanWindow(s, {10, 5, 21, 0}, changed));
     EXPECT_FALSE(changed);   // the same window again is not saved again
 }
 
 TEST(ScanWindowRequest, RejectsAnInvalidWindowAndChangesNothing) {
     BleSettings s;
     bool changed = true;
-    EXPECT_FALSE(applyScanWindow(s, {10, 21, 5}, changed));    // start after end
-    EXPECT_FALSE(applyScanWindow(s, {10, 5, 25}, changed));    // end past midnight
-    EXPECT_FALSE(applyScanWindow(s, {20, 5, 21}, changed));    // timezone out of range
+    EXPECT_FALSE(applyScanWindow(s, {10, 21, 5, 0}, changed));    // start after end
+    EXPECT_FALSE(applyScanWindow(s, {10, 5, 25, 0}, changed));    // end past midnight
+    EXPECT_FALSE(applyScanWindow(s, {20, 5, 21, 0}, changed));    // timezone out of range
     EXPECT_EQ(0, s.tzHours);
     EXPECT_EQ(6, s.startHour);
     EXPECT_EQ(18, s.endHour);
+}
+
+TEST(ScanWindowRequest, AZeroWindowMeansNoneWasSentAndChangesNothing) {
+    BleSettings s;
+    s.tzHours = 10;
+    bool changed = true;
+    ASSERT_TRUE(applyScanWindow(s, {0, 0, 0, T0}, changed));
+    EXPECT_FALSE(changed);
+    EXPECT_EQ(10, s.tzHours);
+    EXPECT_EQ(6, s.startHour);
+    EXPECT_EQ(18, s.endHour);
+}
+
+TEST(Clock, TimesBeforeTheFloorAreNotTrustedIncludingBothBootSeeds) {
+    EXPECT_FALSE(clockTrusted(1715770351UL));             // the RAK's boot seed, 2024-05-15
+    EXPECT_FALSE(clockTrusted(1715770351UL + 86400UL * 365));   // a year of uptime on it
+    EXPECT_FALSE(clockTrusted(1772323200UL));             // the ESP32's boot seed, 2026-03-01
+    EXPECT_FALSE(clockTrusted(CLOCK_FLOOR_UNIX - 1));
+    EXPECT_TRUE(clockTrusted(CLOCK_FLOOR_UNIX));
+    EXPECT_TRUE(clockTrusted(T0));
+}
+
+TEST(Clock, NothingIsScannedUntilTheClockIsSet) {
+    BleSettings s;
+    s.startHour = 0;
+    s.endHour = 24;
+    EXPECT_FALSE(inScanWindow(s, 1715770351UL + 3600UL));   // a RAK just after a power cut
+    EXPECT_STREQ("clock", scanReason(s, false, 1715770351UL + 3600UL));
+    EXPECT_TRUE(inScanWindow(s, T0));
+    s.enabled = false;
+    EXPECT_STREQ("disabled", scanReason(s, false, 1715770351UL));   // the owner's choice is reported first
+}
+
+TEST(Clock, AnUnsetClockTakesAnyRealTimeAndASetOneOnlyASmallStepForward) {
+    const uint32_t seed = 1715770351UL + 600;          // a RAK after a power cut
+    EXPECT_TRUE(shouldSetClock(seed, T0));
+    EXPECT_TRUE(shouldSetClock(seed, T0 + 365UL * 86400UL));
+    EXPECT_FALSE(shouldSetClock(seed, 0));                   // no time sent
+    EXPECT_FALSE(shouldSetClock(seed, seed + 100));          // not a real time
+    // A clock that has been set only follows small forward corrections.
+    EXPECT_TRUE(shouldSetClock(T0, T0 + 30));
+    EXPECT_TRUE(shouldSetClock(T0, T0 + CLOCK_MAX_STEP_SECS));
+    EXPECT_FALSE(shouldSetClock(T0, T0 + CLOCK_MAX_STEP_SECS + 1));
+    EXPECT_FALSE(shouldSetClock(T0, T0));                    // never backwards or sideways
+    EXPECT_FALSE(shouldSetClock(T0 + 100, T0));
 }
 
 TEST(TagRequest, OnlyReadOnlyClientsAndAboveMayReadTags) {
@@ -411,10 +458,10 @@ TEST(BleWindow, UsesLocalHoursWithOffset) {
     s.startHour = 6;
     s.endHour = 20;
     s.tzHours = 10;
-    // 2024-06-01 00:00 UTC is 10:00 local: inside.
-    EXPECT_TRUE(inScanWindow(s, 1717200000UL));
-    // 2024-06-01 12:00 UTC is 22:00 local: outside.
-    EXPECT_FALSE(inScanWindow(s, 1717243200UL));
+    // 2026-12-01 00:00 UTC is 10:00 local: inside.
+    EXPECT_TRUE(inScanWindow(s, 1796083200UL));
+    // 2026-12-01 12:00 UTC is 22:00 local: outside.
+    EXPECT_FALSE(inScanWindow(s, 1796126400UL));
 }
 
 TEST(BleWindow, ScanReasonExplainsScannerState) {
@@ -422,8 +469,8 @@ TEST(BleWindow, ScanReasonExplainsScannerState) {
     s.startHour = 6;
     s.endHour = 18;
     s.tzHours = 0;
-    const uint32_t noon = 1717243200UL;   // 2024-06-01 12:00 UTC
-    const uint32_t night = 1717200000UL + 18 * 3600UL;  // 2024-06-01 18:00 UTC, window ends
+    const uint32_t noon = 1796126400UL;   // 2026-12-01 12:00 UTC
+    const uint32_t night = 1796083200UL + 18 * 3600UL;  // 2026-12-01 18:00 UTC, window ends
     EXPECT_STREQ("scanning", scanReason(s, true, noon));
     EXPECT_STREQ("stopped", scanReason(s, false, noon));
     EXPECT_STREQ("window", scanReason(s, false, night));

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "TagRecord.h"
 
 namespace track_repeater {
 
@@ -63,9 +64,10 @@ inline bool deserializeBleSettings(const uint8_t* in, size_t len, BleSettings& s
   return true;
 }
 
-// True when the UTC unix time falls in the configured local daylight window.
+// True when the UTC unix time falls in the configured local daylight window. Never true while the
+// clock has not been set, because the window and the record times would both be wrong.
 inline bool inScanWindow(const BleSettings& s, uint32_t unixTime) {
-  if (!s.enabled) return false;
+  if (!s.enabled || !clockTrusted(unixTime)) return false;
   int32_t local = (int32_t)(unixTime / 3600) + s.tzHours;
   int32_t hour = ((local % 24) + 24) % 24;
   return hour >= s.startHour && hour < s.endHour;
@@ -74,6 +76,7 @@ inline bool inScanWindow(const BleSettings& s, uint32_t unixTime) {
 // Why the scanner is, or is not, listening. Short words for the one-line status reply.
 inline const char* scanReason(const BleSettings& s, bool scannerOn, uint32_t unixTime) {
   if (!s.enabled) return "disabled";
+  if (!clockTrusted(unixTime)) return "clock";
   if (!inScanWindow(s, unixTime)) return "window";
   return scannerOn ? "scanning" : "stopped";
 }

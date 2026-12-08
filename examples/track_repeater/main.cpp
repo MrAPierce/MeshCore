@@ -145,12 +145,19 @@ protected:
     if (track_repeater::parseScanWindowRequest(payload, payload_len, window)) {
       if (!track_repeater::canReadTags(sender->permissions & PERM_ACL_ROLE_MASK)) return -1;
       bool changed = false;
+      // A sensor with no clock chip loses its time in a power cut, so it takes the gateway's each day.
+      uint32_t now = getRTCClock()->getCurrentTime();
+      if (track_repeater::shouldSetClock(now, window.unixTime)) {
+        getRTCClock()->setCurrentTime(window.unixTime);
+        now = getRTCClock()->getCurrentTime();
+      }
       if (!track_repeater::applyScanWindow(ble_settings, window, changed)) return -1;
       if (changed) saveBleSettings();
       reply_body[0] = (uint8_t)ble_settings.tzHours;
       reply_body[1] = ble_settings.startHour;
       reply_body[2] = ble_settings.endHour;
-      return 3;
+      track_repeater::wire::put32(reply_body + 3, now);
+      return 7;
     }
     track_repeater::TagPageRequest req;
     if (!track_repeater::parseTagPageRequest(payload, payload_len, req)) return 0;
@@ -428,16 +435,20 @@ void loop() {
 #ifdef HAS_EXTERNAL_WATCHDOG
   external_watchdog.loop();
 #endif
-  // Same power saving as the stock repeater, but never while the BLE scanner is running, because
-  // sleeping would stop it. The scanner is on only inside its daylight window.
+  // Same power saving as the stock repeater. On the nRF52 the sleep is only a wait for the next event
+  // (sd_app_evt_wait), which the SoftDevice's own radio scanning carries on through, so it is also used
+  // while scanning. Elsewhere sleep stops the BLE radio, so it is skipped while the scanner is on, which
+  // is only inside its daylight window.
+#if defined(NRF52_PLATFORM)
+  if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()) {
+    board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
+  }
+#else
   if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork() &&
       !track_repeater::scannerStatus().on) {
-#if defined(NRF52_PLATFORM)
-    board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
-#else
     if (the_mesh.millisHasNowPassed(POWERSAVING_FIRSTSLEEP_SECS * 1000)) { // To check if it is time to sleep
       board.sleep(30); // Sleep. Wake up after a while or when receiving a LoRa packet
     }
-#endif
   }
+#endif
 }
