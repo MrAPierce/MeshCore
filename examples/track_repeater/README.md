@@ -20,8 +20,8 @@ This folder contains code under two licences.
 
 | Part | Licence | Files |
 |---|---|---|
-| **Track** (written for Track) | **GPL-3.0-or-later** | Every file in this folder except `main.cpp`: `BleScanner.h`, `BleScannerEsp32.h`, `BleScannerNrf52.h`, `BleSettings.h`, `FlashEsp32.h`, `FlashLog.h`, `FlashNrf52.h`, `TagFlash.h`, `TagRecord.h`, `TagRequest.h` and `TagScanner.h`, and the tests in `test/`. Each carries an `SPDX-License-Identifier: GPL-3.0-or-later` header. The full text is in [LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt). |
-| **MeshCore** (upstream) | **MIT** | `main.cpp`, which is MeshCore's `simple_repeater` `main.cpp` with the Track hooks added, and the rest of MeshCore: the `simple_repeater` sources, `src/` and the board and variant files. The licence is in `firmware/meshcore/license.txt`: Copyright (c) 2025 Scott Powell / rippleradios.com. |
+| **Track** (written for Track) | **GPL-3.0-or-later** | Every file in this folder except `main.cpp`: `BleScanner.h`, `BleScannerEsp32.h`, `BleScannerNrf52.h`, `BleSettings.h`, `FlashEsp32.h`, `FlashLog.h`, `FlashNrf52.h`, `TagFlash.h`, `TagRecord.h`, `TagRequest.h`, `TagScanner.h` and `TrackRepeaterMesh.h` (the Track side of the node), and the tests in `test/`. Each carries an `SPDX-License-Identifier: GPL-3.0-or-later` header. The full text is in [LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt). |
+| **MeshCore** (upstream) | **MIT** | `main.cpp`, which is MeshCore's `simple_repeater` `main.cpp` with five lines marked `// Track` that call into `TrackRepeaterMesh.h`, and the rest of MeshCore: the `simple_repeater` sources, `src/` and the board and variant files. The licence is in `firmware/meshcore/license.txt`: Copyright (c) 2025 Scott Powell / rippleradios.com. |
 
 Notes:
 
