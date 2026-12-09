@@ -1,3 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Track contributors
+//
+// This file is part of Track. It is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software Foundation, either version
+// 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be
+// useful, but WITHOUT ANY WARRANTY. See <https://www.gnu.org/licenses/>.
+
 #pragma once
 
 // Raw flash backend for FlashLog on the ESP32, using a data partition labelled "taglog"

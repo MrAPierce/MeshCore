@@ -1,10 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Track contributors
+//
+// This file is part of Track. It is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software Foundation, either version
+// 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be
+// useful, but WITHOUT ANY WARRANTY. See <https://www.gnu.org/licenses/>.
+
 #include <gtest/gtest.h>
 #include <vector>
-#include "../../examples/track_repeater/TagRecord.h"
-#include "../../examples/track_repeater/TagRequest.h"
-#include "../../examples/track_repeater/FlashLog.h"
-#include "../../examples/track_repeater/BleSettings.h"
-#include "../../examples/track_repeater/TagScanner.h"
+#include "../../TagRecord.h"
+#include "../../TagRequest.h"
+#include "../../FlashLog.h"
+#include "../../BleSettings.h"
+#include "../../TagScanner.h"
 
 using namespace track_repeater;
 
